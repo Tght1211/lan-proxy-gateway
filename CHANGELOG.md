@@ -1,5 +1,11 @@
 # Changelog
 
+## v4.6.2 - 2026-12-05
+
+- 实现宿主机 Clash Verge / Mihomo / sing-box TUN 模式自动共存（修复 #12）：启动时检测到宿主机 `utun` / `tun` 占用 `198.18.0.0/16` 自动将有效 Fake-IP 网段避让至 `198.19.0.0/16`；运行中开启 TUN 时自动启用 `realLookup` 域名反查与透传，消除 `fake-ip 映射缺失` 断连与 iPhone 误报无网络。
+- 在 `/api/stats`、macOS App「设置 → 网络诊断」、官方 Agent Skill 及 FAQ 中同步展示 TUN 共存状态与排查说明。
+- 完整变更与升级说明见 [v4.6.2 发布说明](docs/releases/v4.6.2.md)。
+
 ## v4.6.1 - 2026-12-05
 
 - 同步升级内置与导出的官方 Agent Skill（`SKILL.md`、`references/commands.md`、`scripts/gateway_inspect.py`）：补充新手全流程引导、`gateway egress fail-action`、Apple Silicon `hwcksum_rx` 与 PS5/IPv6 排障，并在只读快照脚本中新增有界的 `egress_health` 与 `components` 监控输出。

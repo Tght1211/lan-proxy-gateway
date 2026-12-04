@@ -43,6 +43,7 @@ type StatsResponse struct {
 	EgressHealth   *egressHealthJSON            `json:"egress_health,omitempty"`
 	DeviceAdaptive relay.DeviceAdaptiveSnapshot `json:"device_adaptive"`
 	Components     []ComponentHealth            `json:"components,omitempty"`
+	HostTUN        *HostTUNStatus               `json:"host_tun,omitempty"`
 }
 
 // egressHealthJSON exposes the global outage state and post-direct failures.
@@ -191,6 +192,9 @@ func (s *apiServer) handleStats(w http.ResponseWriter, r *http.Request) {
 	eh := relaySrv.EgressHealth()
 	resp.EgressHealth = buildEgressHealthJSON(eh, resp.Relay.Recent, resp.Relay.Active)
 	resp.Components = s.rt.componentHealth()
+	if tun := s.rt.hostTUNStatus(); tun.Detected {
+		resp.HostTUN = &tun
+	}
 	writeJSON(w, resp)
 }
 

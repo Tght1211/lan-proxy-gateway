@@ -196,6 +196,30 @@ struct SettingsView: View {
                         }
                     }
 
+                    if let tun = model.stats?.hostTUN, tun.detected {
+                        Divider()
+                        HStack(alignment: .top, spacing: 10) {
+                            Image(systemName: "shield.lefthalf.filled.badge.checkmark")
+                                .font(.system(size: 15))
+                                .foregroundStyle(Theme.cyan)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("已启用宿主机 TUN 共存兼容（\(tun.interface ?? "utun")）")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                Text(tun.autoShifted
+                                     ? "检测到宿主机 TUN 占用 \(tun.conflictingRange ?? "198.18.0.0/16")，已自动将本网关 Fake-IP 网段切换至 \(tun.effectiveFakeIPRange ?? "198.19.0.0/16")，避免与 Clash Verge / Mihomo TUN 冲突。本机直连流量也会按宿主机 TUN 规则转发。"
+                                     : "检测到宿主机运行中开启了 TUN，已自动启用 Fake-IP 上游反查与透传兼容；重启核心后可进一步切换至独立 Fake-IP 网段。")
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.muted)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(11)
+                        .background(Theme.cyan.opacity(0.08))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.cyan.opacity(0.3), lineWidth: 0.8))
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+
                     if let eh = model.stats?.egressHealth, (!eh.actions.isEmpty || !eh.failureStats.isEmpty) {
                         Divider()
                         if !eh.actions.isEmpty {

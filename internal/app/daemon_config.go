@@ -40,7 +40,7 @@ func (rt *daemonRuntime) applyConfig(a *App, cfg *config.Config) error {
 	rt.bindFakeIP()
 	rt.bindUDPRelayFakeIP()
 	if cfg.Gateway.Enabled {
-		if err := a.Gateway.Enable(firewallConfig(cfg)); err != nil {
+		if err := a.Gateway.Enable(firewallConfigWithFakeIPRange(cfg, rt.effectiveFakeIPRange(cfg))); err != nil {
 			rt.logger.Warn("防火墙规则热应用失败", "err", err)
 		}
 	}
@@ -126,6 +126,7 @@ func (rt *daemonRuntime) watchConfig(ctx context.Context, a *App) {
 	var lastMod time.Time
 	var lastHotspotSync time.Time
 	var lastLANSync time.Time
+	var lastTUNSync time.Time
 	if fi, err := os.Stat(a.Paths.ConfigFile); err == nil {
 		lastMod = fi.ModTime()
 	}
@@ -139,9 +140,13 @@ func (rt *daemonRuntime) watchConfig(ctx context.Context, a *App) {
 			// Reconcile only hotspot ingress after Sharing restarts, including
 			// a changed bridge address. Never fall back to the default LAN.
 			live := a.getCfg()
+			if time.Since(lastTUNSync) >= 10*time.Second {
+				lastTUNSync = time.Now()
+				rt.refreshHostTUN(live)
+			}
 			if live.Gateway.Enabled && live.Gateway.AccessMode == "hotspot" && time.Since(lastHotspotSync) >= 10*time.Second {
 				lastHotspotSync = time.Now()
-				if err := a.Gateway.Enable(firewallConfig(live)); err != nil {
+				if err := a.Gateway.Enable(firewallConfigWithFakeIPRange(live, rt.effectiveFakeIPRange(live))); err != nil {
 					rt.logger.Warn("热点接管等待恢复", "err", err)
 				}
 			} else if live.Gateway.Enabled && live.Gateway.AccessMode != "hotspot" && a.Plat != nil && time.Since(lastLANSync) >= 10*time.Second {
@@ -149,7 +154,7 @@ func (rt *daemonRuntime) watchConfig(ctx context.Context, a *App) {
 				if cur, err := a.Plat.DetectNetwork(); err == nil && cur.Interface != "" && cur.IP != "" {
 					prev := a.Gateway.Info()
 					if cur.Interface != prev.Interface || cur.IP != prev.IP {
-						if err := a.Gateway.Enable(firewallConfig(live)); err != nil {
+						if err := a.Gateway.Enable(firewallConfigWithFakeIPRange(live, rt.effectiveFakeIPRange(live))); err != nil {
 							rt.logger.Warn("本机 IP 变更后刷新防火墙规则失败", "old_ip", prev.IP, "new_ip", cur.IP, "err", err)
 						} else {
 							rt.logger.Info("检测到本机网卡或 IP 变更，已自动刷新防火墙规则",

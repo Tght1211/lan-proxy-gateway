@@ -110,6 +110,21 @@ struct ComponentHealth: Decodable, Identifiable {
     var id: String { name }
 }
 
+struct HostTUNStatus: Decodable {
+    let detected: Bool
+    let interface: String?
+    let conflictingRange: String?
+    let effectiveFakeIPRange: String?
+    let autoShifted: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case detected, interface
+        case conflictingRange = "conflicting_range"
+        case effectiveFakeIPRange = "effective_fake_ip_range"
+        case autoShifted = "auto_shifted"
+    }
+}
+
 struct RuntimeStats: Decodable {
     let hotspot: HotspotStatus?
     let usageHistory: [DailyUsage]?
@@ -127,6 +142,7 @@ struct RuntimeStats: Decodable {
     let egressHealth: EgressHealthStats?
 	let deviceAdaptive: DeviceAdaptiveStats?
     let components: [ComponentHealth]?
+    let hostTUN: HostTUNStatus?
 
     enum CodingKeys: String, CodingKey {
         case hotspot
@@ -139,6 +155,7 @@ struct RuntimeStats: Decodable {
         case udpRelay = "udp_relay"
 		case egressHealth = "egress_health"
 		case deviceAdaptive = "device_adaptive"
+        case hostTUN = "host_tun"
     }
 }
 

@@ -1,27 +1,27 @@
-# v4.6.1 — 配套 Agent Skill、全平台 CLI 参考与中英文文档同步
+# v4.6.2 — 原生兼容 Clash Verge / Mihomo TUN 共存（修复 Issue #12）
 
 发布于 2026-12-05。
 
-本次更新基于 v4.6.0 运行代码，全面同步**官方内置与导出的 AI Agent Skill**、**全平台（macOS / Linux）CLI 命令参考**及**中英文 README / 设备指南**，确保直接通过 AI Agent 接管配置与排障的新手用户也能获得与最新核心和桌面端完全一致的能力。
+针对用户反馈的 **#12（电脑端开启 Clash Verge TUN 模式后频繁断连、iPhone 提示该 Wi-Fi 没有网络连接）**，本版本实现**宿主机 TUN 模式零配置自动共存**：Mac / Linux 本机可继续常开 Clash Verge / Mihomo / sing-box TUN 模式，同时运行 `lan-proxy-gateway` 为手机、电视和游戏机共享代理。
 
 ## 本次更新
 
-- **官方 Agent Skill 升级（内置于核心与 `lan-proxy-gateway-skill.zip`）**：
-  - `SKILL.md` 新增**新手端到端引导流程**（自动识别 macOS / Linux、协助选择 PAC/HTTP / 静态网关 / 热点三种模式并验证连通），同步最新的 5 页面 Bento 桌面控制台结构（顶栏实时网速/延迟、设备接入 PAC 二维码与行内策略、设置页「网络诊断」中心与分级日志）。
-  - `references/commands.md` 补全 `gateway egress fail-action --action direct|reject|keep-proxy` 命令、端到端代理熔断排查要点、Apple Silicon macOS `hwcksum_rx` 自动管理说明、PS5 透明旁路由保留公网 IPv6 Remote Play 指引，以及 Linux / macOS 全平台 CLI 差异说明。
-  - `scripts/gateway_inspect.py` 只读快照脚本新增有界的 `runtime.egress_health`（`proxy_down`、最近 5 条熔断/恢复事件、告警与失败统计数）和 `runtime.components`（核心子组件运行与崩溃状态），并补充单元测试。
-- **全平台 CLI 与设备文档同步**：
-  - 更新 [命令行参考](https://github.com/Tght1211/lan-proxy-gateway/blob/v4.6.1/docs/commands.md)，补充 `gateway egress fail-action`、`gateway agent snapshot`、`gateway learning`、`gateway skill export` 以及 macOS / Linux 全平台命令对照说明。
-  - 更新 [PS5 接入指南](https://github.com/Tght1211/lan-proxy-gateway/blob/v4.6.1/docs/ps5-setup.md)，补充静态透明网关与路由器公网 IPv6 桥接并存（YouTube 解锁 + 异地 Remote Play 同时可用）及 Apple Silicon 校验和自动修复说明。
-  - 更新中英文 README（`README.md` / `README_EN.md`）、[App 功能参考](https://github.com/Tght1211/lan-proxy-gateway/blob/v4.6.1/docs/app.md) 与 [Agent Skill 说明](https://github.com/Tght1211/lan-proxy-gateway/blob/v4.6.1/docs/agent-skill.md)。
+- **自动检测宿主机 TUN 并避让 Fake-IP 网段（`198.18.0.0/16` → `198.19.0.0/16`）**：
+  - 根因定位：Clash Verge / Mihomo TUN 默认占用 `198.18.0.0/18` 并劫持 53 端口 DNS，与 `lan-proxy-gateway` 默认 `198.18.0.0/16` 冲突，导致转发查询 `captive.apple.com` 等域名拿回 Clash 签发的 `198.18.x.x` 后，被中继判定 `fake-ip 映射缺失` 而断开，引发 iPhone 误报无网络。
+  - 核心启动时自动探测路由表：若默认 `198.18.0.0/16` 指向宿主机 `utun*` / `tun*` 虚拟网卡，自动将运行时有效 Fake-IP 网段切换至 RFC 2544 另一段 **`198.19.0.0/16`**（不改动用户原始 `gateway.yaml`），与 Clash TUN 彻底隔离。
+- **运行中随时开关 TUN 不断连（`realLookup` 兜底 + 宿主机 TUN 透传）**：
+  - 即使网关先启动、用户中途才开启 Clash Verge TUN，中继在遇到未命中本机 Fake-IP 池的 `198.18.x.x` 连接时，会优先通过 `realLookup` 反查上游 DNS 还原真实域名（如 `captive.apple.com`），其次在检测到宿主机 TUN 重叠时透传交由上游代理/TUN 解析，不再误杀连接。
+  - `watchConfig` 每 10 秒自动同步宿主机 TUN 检测状态。
+- **诊断中心、Agent Skill 与 FAQ 同步**：
+  - `/api/stats` 新增 `host_tun` 状态字段，macOS App **「设置 → 网络诊断」** 与一键诊断报告直观展示 TUN 共存与网段避让状态。
+  - 同步更新内置与导出的官方 Agent Skill（`SKILL.md`、`references/commands.md`、`scripts/gateway_inspect.py`）及 [常见问题](https://github.com/Tght1211/lan-proxy-gateway/blob/v4.6.2/docs/faq.md)。
 
 ## 升级说明
 
-- **正在使用外部 AI Agent Skill 的用户**：请从本 Release 下载最新的 `lan-proxy-gateway-skill.zip`（或在更新 App / CLI 后运行 `gateway skill export`）替换旧版 Skill 目录，即可让 AI Agent 识别 `fail-action`、`egress_health` 与组件健康状态。
-- **v4.6.0 用户**：网络数据面与 macOS 界面功能与 v4.6.0 一致；若希望核心内嵌的 `gateway skill export` 输出最新版 Skill，建议同步升级至 v4.6.1。保留全部已有配置、规则与学习记录。
+- **正在同时使用 Clash Verge / Mihomo TUN 模式的用户**：升级至 v4.6.2 后点击「更新并重启核心」，即可自动启用 `198.19.0.0/16` 独立 Fake-IP 网段与 TUN 共存。
+- **注意**：当宿主机开启 TUN 模式时，本网关判定为「本机直连（`DIRECT`）」的流量发出后仍会经宿主机 TUN 规则路由；若希望直连完全绕过代理软件，可关闭 TUN 改用系统代理。
 
 ## 验证范围
 
-- Go 全量竞态测试 `go test -race ./...` 通过，含新增 `internal/agentskill/inspect_test.py` 针对 `egress_health` 与 `components` 有界裁剪的回归测试。
-- macOS Swift 模型测试（`./macos/test-models.sh`）与 `scripts/render-release-notes.py` 校验通过。
-- GitHub Actions `macos-15` 流水线自动构建全平台 CLI、universal macOS DMG、最新 `lan-proxy-gateway-skill.zip` 与 `SHA256SUMS`。
+- Go 全量竞态测试 `go test -race ./...` 通过（含新增 `TestParseRouteInterface`、`TestResolveHostTUNStatus`、`TestRefreshHostTUNMidSession`、`TestServerFakeIPFallbackToRealLookup`、`TestServerFakeIPForeignTUNPassthrough` 与 `inspect_test.py` 的 `host_tun` 裁剪测试）。
+- macOS Swift 模型测试（`./macos/test-models.sh`）通过，GitHub Actions `macos-15` 全平台打包与校验通过。

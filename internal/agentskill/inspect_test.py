@@ -44,6 +44,14 @@ class InspectTests(unittest.TestCase):
                 {"name": "relay", "running": True, "crashes": 0, "extra": "drop"},
                 {"name": "http-proxy", "running": False, "crashes": 2},
             ],
+            "host_tun": {
+                "detected": True,
+                "interface": "utun4",
+                "conflicting_range": "198.18.0.0/16",
+                "effective_fake_ip_range": "198.19.0.0/16",
+                "auto_shifted": True,
+                "extra": "drop",
+            },
         }
         result = inspection.bounded_snapshot({"runtime": runtime})["runtime"]
         eh = result["egress_health"]
@@ -56,6 +64,13 @@ class InspectTests(unittest.TestCase):
         self.assertEqual(len(result["components"]), 2)
         self.assertEqual(result["components"][1], {"name": "http-proxy", "running": False, "crashes": 2})
         self.assertNotIn("extra", result["components"][0])
+        self.assertEqual(result["host_tun"], {
+            "detected": True,
+            "interface": "utun4",
+            "conflicting_range": "198.18.0.0/16",
+            "effective_fake_ip_range": "198.19.0.0/16",
+            "auto_shifted": True,
+        })
 
     def test_ten_thousand_rules_are_bounded_without_losing_records(self):
         rules = [{"type": "domain", "value": f"domain-{number:05d}.test", "action": "proxy",

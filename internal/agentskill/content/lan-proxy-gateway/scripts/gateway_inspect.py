@@ -102,6 +102,11 @@ def bounded_snapshot(snapshot, *, view="summary", state="saved", service="", act
             pick_fields(comp, ("name", "running", "crashes"))
             for comp in runtime["components"][:16] if isinstance(comp, dict)
         ]
+    if isinstance(runtime.get("host_tun"), dict):
+        output["runtime"]["host_tun"] = pick_fields(
+            runtime["host_tun"],
+            ("detected", "interface", "conflicting_range", "effective_fake_ip_range", "auto_shifted"),
+        )
     records = learning_records(runtime)
     output["learning"] = learning_summary(runtime, records)
     if view != "learning" or records is None:

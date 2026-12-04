@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net"
+	"net/netip"
 	"path/filepath"
 	"strconv"
 	"sync"
@@ -16,18 +17,24 @@ import (
 )
 
 // startServices launches relay, DNS and the loopback API for the current config.
-func (a *App) startServices(ctx context.Context, logger *slog.Logger, origDST relay.OrigDSTResolver) (*daemonRuntime, error) {
+func (a *App) startServices(ctx context.Context, logger *slog.Logger, origDST relay.OrigDSTResolver, tunStatus HostTUNStatus) (*daemonRuntime, error) {
 	a.migrateLearnedGroups()
 	token, err := createAPIToken(a.Paths.ConfigFile)
 	if err != nil {
 		return nil, err
 	}
 
+	effectiveRange := tunStatus.EffectiveFakeIPRange
+	if effectiveRange == "" {
+		effectiveRange = a.Cfg.Runtime.FakeIPRange
+	}
 	rt := &daemonRuntime{
-		apiToken:    token,
-		logger:      logger,
-		eventCh:     make(chan serviceEvent, 4),
-		crashCounts: make(map[string]int),
+		apiToken:       token,
+		logger:         logger,
+		eventCh:        make(chan serviceEvent, 4),
+		crashCounts:    make(map[string]int),
+		effectiveRange: effectiveRange,
+		hostTUN:        tunStatus,
 	}
 	rt.tracker = relay.NewTracker()
 	if err := rt.tracker.EnableHistory(filepath.Join(a.Paths.Root, "usage-history.json")); err != nil {
@@ -80,10 +87,11 @@ func (a *App) startServices(ctx context.Context, logger *slog.Logger, origDST re
 		Logger: logger,
 	})
 	rt.relay.SetProxyFailAction(a.Cfg.ProxyFailure.Action)
+	rt.relay.SetForeignFakeIPCheck(rt.isForeignTUNFakeIP)
 	rt.applyRouting(a.Cfg)
 	rt.startEgressMonitor(ctx, a, logger)
 	if a.Cfg.DNS.Enabled {
-		rt.dns = dns.New(dnsOptions(a.Cfg, a.Paths.FakeIPCacheFile, logger))
+		rt.dns = dns.New(dnsOptionsWithFakeIPRange(a.Cfg, rt.effectiveRange, a.Paths.FakeIPCacheFile, logger))
 		rt.bindFakeIP()
 		go func() {
 			if err := rt.dns.ListenAndServe(ctx); err != nil && ctx.Err() == nil {
@@ -151,8 +159,59 @@ type daemonRuntime struct {
 	relay         *relay.Server
 	udpRelay      *relay.UDPRelay
 	dns           *dns.Server
-	api           *apiServer
-	crashCounts   map[string]int
+	api            *apiServer
+	crashCounts    map[string]int
+	effectiveRange string
+	hostTUN        HostTUNStatus
+}
+
+func (rt *daemonRuntime) hostTUNStatus() HostTUNStatus {
+	rt.mu.RLock()
+	defer rt.mu.RUnlock()
+	return rt.hostTUN
+}
+
+func (rt *daemonRuntime) effectiveFakeIPRange(cfg *config.Config) string {
+	rt.mu.RLock()
+	defer rt.mu.RUnlock()
+	if rt.effectiveRange != "" {
+		return rt.effectiveRange
+	}
+	return cfg.Runtime.FakeIPRange
+}
+
+func (rt *daemonRuntime) refreshHostTUN(cfg *config.Config) {
+	probed := resolveHostTUNStatus(cfg.Runtime.FakeIPRange, routeInterfaceProber)
+	rt.mu.Lock()
+	prev := rt.hostTUN
+	// Keep the active DNS pool prefix stable during live runtime; record live
+	// TUN detection so relay passthrough activates immediately if TUN turns on
+	// after gateway start.
+	effective := rt.effectiveRange
+	if effective == "" {
+		effective = cfg.Runtime.FakeIPRange
+	}
+	probed.EffectiveFakeIPRange = effective
+	probed.AutoShifted = probed.Detected && effective != cfg.Runtime.FakeIPRange
+	rt.hostTUN = probed
+	rt.mu.Unlock()
+	if probed.Detected && !prev.Detected {
+		rt.logger.Info("检测到宿主机新开启 TUN 虚拟网卡，已启用 Fake-IP 反查与透传兼容",
+			"tun_iface", probed.Interface,
+			"effective_range", probed.EffectiveFakeIPRange)
+	}
+}
+
+func (rt *daemonRuntime) isForeignTUNFakeIP(ip netip.Addr) bool {
+	st := rt.hostTUNStatus()
+	if !st.Detected || st.AutoShifted {
+		return false
+	}
+	prefix, err := netip.ParsePrefix(st.ConflictingRange)
+	if err != nil {
+		return false
+	}
+	return prefix.Contains(ip)
 }
 
 // services returns a consistent snapshot of the swappable service pointers.
@@ -215,7 +274,7 @@ func (rt *daemonRuntime) restartService(ctx context.Context, a *App, name string
 	case "dns":
 		if rt.dns != nil {
 			rt.dns.Shutdown()
-			newDNS := dns.New(dnsOptions(a.Cfg, a.Paths.FakeIPCacheFile, rt.logger))
+			newDNS := dns.New(dnsOptionsWithFakeIPRange(a.Cfg, rt.effectiveFakeIPRange(a.Cfg), a.Paths.FakeIPCacheFile, rt.logger))
 			rt.mu.Lock()
 			rt.dns = newDNS
 			rt.mu.Unlock()
@@ -263,6 +322,7 @@ func (rt *daemonRuntime) restartService(ctx context.Context, a *App, name string
 				Logger: rt.logger,
 			})
 			newRelay.SetProxyFailAction(a.Cfg.ProxyFailure.Action)
+			newRelay.SetForeignFakeIPCheck(rt.isForeignTUNFakeIP)
 			rt.mu.Lock()
 			rt.relay = newRelay
 			rt.mu.Unlock()

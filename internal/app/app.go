@@ -352,12 +352,19 @@ func buildDialer(e config.EgressConfig) (relay.Dialer, error) {
 
 // firewallConfig derives the desired firewall rule set from the config.
 func firewallConfig(cfg *config.Config) firewall.Config {
+	return firewallConfigWithFakeIPRange(cfg, cfg.Runtime.FakeIPRange)
+}
+
+func firewallConfigWithFakeIPRange(cfg *config.Config, fakeIPRange string) firewall.Config {
 	proxy := cfg.Egress.Mode == config.EgressProxy
 	var blockedSources []string
 	for _, rule := range cfg.Routing.Rules {
 		if rule.Type == config.RuleSrcIP && rule.Action == config.RouteReject {
 			blockedSources = append(blockedSources, rule.Value)
 		}
+	}
+	if fakeIPRange == "" {
+		fakeIPRange = cfg.Runtime.FakeIPRange
 	}
 	fwCfg := firewall.Config{
 		Hotspot:          cfg.Gateway.AccessMode == "hotspot",
@@ -373,7 +380,7 @@ func firewallConfig(cfg *config.Config) firewall.Config {
 		// to real destinations and forwards directly.
 		UDPFakeIPRedir: proxy && cfg.DNS.FakeIP,
 		UDPRedirPort:   cfg.Runtime.UDPRedirPort,
-		FakeIPRange:    cfg.Runtime.FakeIPRange,
+		FakeIPRange:    fakeIPRange,
 		DNSHijack:      cfg.DNS.Enabled && cfg.DNS.Hijack,
 		QUICBlock:      proxy && cfg.QUICBlock,
 		BlockedSources: blockedSources,
@@ -389,7 +396,14 @@ func firewallConfig(cfg *config.Config) firewall.Config {
 
 // dnsOptions derives the DNS server options from the config.
 func dnsOptions(cfg *config.Config, cachePath string, logger *slog.Logger) dns.Options {
-	fakeRange, _ := netip.ParsePrefix(cfg.Runtime.FakeIPRange)
+	return dnsOptionsWithFakeIPRange(cfg, cfg.Runtime.FakeIPRange, cachePath, logger)
+}
+
+func dnsOptionsWithFakeIPRange(cfg *config.Config, fakeIPRange, cachePath string, logger *slog.Logger) dns.Options {
+	if fakeIPRange == "" {
+		fakeIPRange = cfg.Runtime.FakeIPRange
+	}
+	fakeRange, _ := netip.ParsePrefix(fakeIPRange)
 	return dns.Options{
 		Addr:          net.JoinHostPort("", strconv.Itoa(cfg.DNS.Port)),
 		Upstreams:     cfg.DNS.Upstreams,

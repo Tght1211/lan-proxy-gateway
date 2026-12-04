@@ -375,6 +375,9 @@ final class AppModel: ObservableObject {
             if let comps = rt.components, !comps.isEmpty {
                 lines.append("子组件状态: " + comps.map { "\($0.name)=\($0.running ? "OK" : "DOWN")(crash:\($0.crashes))" }.joined(separator: ", "))
             }
+            if let tun = rt.hostTUN, tun.detected {
+                lines.append("宿主机 TUN 共存: 检测到 \(tun.interface ?? "utun") | 有效 Fake-IP 网段: \(tun.effectiveFakeIPRange ?? "未知") | 自动避让: \(tun.autoShifted ? "是" : "实时反查兼容")")
+            }
         }
         if let nat = natDiag {
             lines.append("NAT 诊断: \(nat.natType) (公网 IP: \(nat.externalIP.isEmpty ? "未知" : nat.externalIP), UPnP: \(nat.upnp.available ? "可用" : "未检测到"), 双重 NAT: \(nat.doubleNAT ? "是" : "否"))")

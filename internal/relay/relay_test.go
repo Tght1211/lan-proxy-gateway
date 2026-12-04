@@ -583,6 +583,105 @@ func TestServerFakeIPMissingResets(t *testing.T) {
 	}
 }
 
+func TestServerFakeIPFallbackToRealLookup(t *testing.T) {
+	echoLn := startEcho(t)
+	fakeIP := netip.MustParseAddr("198.18.18.146")
+	orig := netip.AddrPortFrom(fakeIP, 80)
+	prefix := netip.MustParsePrefix("198.18.0.0/16")
+
+	var mu sync.Mutex
+	var dialed string
+	srv := New(Options{
+		ListenAddr: "127.0.0.1:0",
+		OrigDST:    OrigDSTFunc(func(c *net.TCPConn) (netip.AddrPort, error) { return orig, nil }),
+		Dialer: dialerFunc(func(ctx context.Context, network, addr string) (net.Conn, error) {
+			mu.Lock()
+			dialed = addr
+			mu.Unlock()
+			return net.Dial(network, echoLn.Addr().String())
+		}),
+	})
+	srv.SetFakeIP(&prefix, func(a netip.Addr) (string, bool) { return "", false })
+	srv.SetRealIPLookup(func(a netip.Addr) (string, bool) {
+		if a == fakeIP {
+			return "captive.apple.com", true
+		}
+		return "", false
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go srv.ListenAndServe(ctx)
+	deadline := time.Now().Add(3 * time.Second)
+	for srv.Addr() == "" && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	conn, err := net.Dial("tcp", srv.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+	conn.Write([]byte("ok"))
+	out := make([]byte, 2)
+	if _, err := io.ReadFull(conn, out); err != nil {
+		t.Fatalf("expected connection to succeed via realLookup fallback: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if dialed != "captive.apple.com:80" {
+		t.Fatalf("dialed = %q, want captive.apple.com:80", dialed)
+	}
+}
+
+func TestServerFakeIPForeignTUNPassthrough(t *testing.T) {
+	echoLn := startEcho(t)
+	fakeIP := netip.MustParseAddr("198.18.18.150")
+	orig := netip.AddrPortFrom(fakeIP, 443)
+	prefix := netip.MustParsePrefix("198.18.0.0/16")
+
+	var mu sync.Mutex
+	var dialed string
+	srv := New(Options{
+		ListenAddr: "127.0.0.1:0",
+		OrigDST:    OrigDSTFunc(func(c *net.TCPConn) (netip.AddrPort, error) { return orig, nil }),
+		Dialer: dialerFunc(func(ctx context.Context, network, addr string) (net.Conn, error) {
+			mu.Lock()
+			dialed = addr
+			mu.Unlock()
+			return net.Dial(network, echoLn.Addr().String())
+		}),
+	})
+	srv.SetFakeIP(&prefix, func(a netip.Addr) (string, bool) { return "", false })
+	srv.SetForeignFakeIPCheck(func(a netip.Addr) bool { return a == fakeIP })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go srv.ListenAndServe(ctx)
+	deadline := time.Now().Add(3 * time.Second)
+	for srv.Addr() == "" && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	conn, err := net.Dial("tcp", srv.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+	conn.Write([]byte("hi"))
+	out := make([]byte, 2)
+	if _, err := io.ReadFull(conn, out); err != nil {
+		t.Fatalf("expected connection to succeed via foreign TUN passthrough: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if dialed != "198.18.18.150:443" {
+		t.Fatalf("dialed = %q, want 198.18.18.150:443", dialed)
+	}
+}
+
 func TestMissingFakeIPWarningRateLimit(t *testing.T) {
 	srv := New(Options{})
 	ip := netip.MustParseAddr("198.18.0.9")

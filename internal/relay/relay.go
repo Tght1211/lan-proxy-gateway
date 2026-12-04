@@ -55,9 +55,10 @@ type Server struct {
 	proxyFailAction atomic.Value // string: "direct" | "reject" | "keep-proxy"
 	routing         atomic.Pointer[routingPolicy]
 
-	fakeRange  atomic.Pointer[netip.Prefix]
-	fakeLookup atomic.Value // func(netip.Addr) (string, bool)
-	realLookup atomic.Value // func(netip.Addr) (string, bool)
+	fakeRange     atomic.Pointer[netip.Prefix]
+	fakeLookup    atomic.Value // func(netip.Addr) (string, bool)
+	realLookup    atomic.Value // func(netip.Addr) (string, bool)
+	foreignFakeIP atomic.Value // func(netip.Addr) bool
 	missingMu  sync.Mutex
 	missingLog map[netip.Addr]time.Time
 
@@ -125,6 +126,17 @@ func (s *Server) SetRealIPLookup(lookup func(netip.Addr) (string, bool)) {
 	if lookup != nil {
 		s.realLookup.Store(lookup)
 	}
+}
+
+// SetForeignFakeIPCheck installs a predicate reporting whether an unmapped
+// address inside fakeRange is owned by a host TUN proxy (e.g. Clash Verge TUN).
+// When true, the relay passes the address through instead of dropping it.
+func (s *Server) SetForeignFakeIPCheck(check func(netip.Addr) bool) {
+	if check == nil {
+		s.foreignFakeIP.Store(func(netip.Addr) bool { return false })
+		return
+	}
+	s.foreignFakeIP.Store(check)
 }
 
 // SetProxyFailAction sets the behavior when the upstream proxy fails.
@@ -289,15 +301,38 @@ func (s *Server) handle(client *net.TCPConn) {
 		lookup, _ := s.fakeLookup.Load().(func(netip.Addr) (string, bool))
 		domain, ok := lookup(orig.Addr())
 		if !ok {
-			if s.shouldLogMissingFakeIP(orig.Addr(), time.Now()) {
-				s.logger.Warn("fake-ip 映射缺失，断开连接(设备应重新解析 DNS)",
-					"src", client.RemoteAddr(), "fake_ip", orig.Addr())
+			// When a host TUN proxy (e.g. Clash Verge / Mihomo TUN) hijacks
+			// upstream DNS on port 53 and answers with its own 198.18.x.x
+			// fake-IP for a domain we forwarded (such as captive.apple.com),
+			// our DNS server still recorded IP -> domain in realLookup.
+			if realLookup, _ := s.realLookup.Load().(func(netip.Addr) (string, bool)); realLookup != nil {
+				if realDomain, rok := realLookup(orig.Addr()); rok {
+					domain = realDomain
+					ok = true
+					s.logger.Debug("fake-ip 网段命中上游解析反查（兼容宿主机 TUN）",
+						"src", client.RemoteAddr(), "ip", orig.Addr(), "domain", domain)
+				}
 			}
-			return
 		}
-		host = domain
-		dstIP = netip.Addr{}
-		s.logger.Debug("fake-ip 反查", "src", client.RemoteAddr(), "fake_ip", orig.Addr(), "domain", domain)
+		if !ok {
+			// If a host TUN interface currently overlaps this fake-IP range,
+			// the client may hold a fake-IP issued directly by the host TUN
+			// proxy; pass it through so the upstream proxy / TUN can resolve it.
+			if check, _ := s.foreignFakeIP.Load().(func(netip.Addr) bool); check != nil && check(orig.Addr()) {
+				s.logger.Debug("fake-ip 属于宿主机 TUN 路由，透传转发",
+					"src", client.RemoteAddr(), "ip", orig.Addr())
+			} else {
+				if s.shouldLogMissingFakeIP(orig.Addr(), time.Now()) {
+					s.logger.Warn("fake-ip 映射缺失，断开连接(设备应重新解析 DNS)",
+						"src", client.RemoteAddr(), "fake_ip", orig.Addr())
+				}
+				return
+			}
+		} else {
+			host = domain
+			dstIP = netip.Addr{}
+			s.logger.Debug("fake-ip 反查", "src", client.RemoteAddr(), "fake_ip", orig.Addr(), "domain", domain)
+		}
 	}
 	routeHost := host
 	if ip, err := netip.ParseAddr(host); err == nil {

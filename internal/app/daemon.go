@@ -121,14 +121,26 @@ func (a *App) Run(ctx context.Context) error {
 		return fmt.Errorf("初始化透明转发失败: %w", err)
 	}
 
+	tunStatus := resolveHostTUNStatus(a.Cfg.Runtime.FakeIPRange, routeInterfaceProber)
+	if tunStatus.AutoShifted {
+		logger.Info("检测到宿主机 TUN 虚拟网卡占用默认 Fake-IP 网段，已自动切换网段实现共存",
+			"tun_iface", tunStatus.Interface,
+			"configured_range", tunStatus.ConflictingRange,
+			"effective_range", tunStatus.EffectiveFakeIPRange)
+	} else if tunStatus.Detected {
+		logger.Info("检测到宿主机 TUN 虚拟网卡与 Fake-IP 网段重叠，已启用透明反查与透传兼容",
+			"tun_iface", tunStatus.Interface,
+			"effective_range", tunStatus.EffectiveFakeIPRange)
+	}
+
 	// 防火墙 + ip_forward
 	if a.Cfg.Gateway.Enabled {
-		if err := a.Gateway.Enable(firewallConfig(a.Cfg)); err != nil {
+		if err := a.Gateway.Enable(firewallConfigWithFakeIPRange(a.Cfg, tunStatus.EffectiveFakeIPRange)); err != nil {
 			return err
 		}
 	}
 
-	rt, err := a.startServices(ctx, logger, origDST)
+	rt, err := a.startServices(ctx, logger, origDST, tunStatus)
 	if err != nil {
 		_ = a.Gateway.Disable()
 		return err
