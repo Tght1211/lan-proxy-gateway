@@ -1,92 +1,263 @@
+<div align="center">
+
+<img src="macos/AppIcon-1024.png" width="92" height="92" alt="LAN Proxy Gateway" />
+
 # LAN Proxy Gateway
 
-[![Release](https://img.shields.io/github/v/release/Tght1211/lan-proxy-gateway)](https://github.com/Tght1211/lan-proxy-gateway/releases/latest)
-[![License](https://img.shields.io/github/license/Tght1211/lan-proxy-gateway)](LICENSE)
+**Share your computer's existing proxy cleanly with phones, TVs, and game consoles**
 
-**Share an existing proxy on your computer with phones, TVs, and game consoles.**
+Zero Client Apps · Native macOS Console & Cross-Platform Linux CLI · End-to-End Outage Failover · Clash TUN Coexistence · Official AI Agent Skill
 
-Run the redesigned macOS desktop console (or the cross-platform macOS / Linux CLI), point it at your existing upstream proxy, and share via **Static Transparent Gateway, HTTP/PAC (with QR code), or macOS Wi-Fi Hotspot** — with built-in **end-to-end proxy outage failover**, diagnostics, and an official **AI Agent Skill** so beginners can let their AI agent handle setup and troubleshooting. Client devices do not install this project.
+[![Release](https://img.shields.io/github/v/release/Tght1211/lan-proxy-gateway?style=flat-square&color=3ed8c2)](https://github.com/Tght1211/lan-proxy-gateway/releases/latest)
+[![Platform](https://img.shields.io/badge/Platform-macOS%2013%2B%20%7C%20Linux-2b3b61?style=flat-square)](https://github.com/Tght1211/lan-proxy-gateway/releases/latest)
+[![Arch](https://img.shields.io/badge/Arch-Apple%20Silicon%20%7C%20Intel%20%7C%20ARM64-1f2937?style=flat-square)](docs/download.md)
+[![Go + SwiftUI](https://img.shields.io/badge/Built%20with-Go%20%2B%20SwiftUI-0ea5e9?style=flat-square)](docs/architecture.md)
+[![License](https://img.shields.io/github/license/Tght1211/lan-proxy-gateway?style=flat-square)](LICENSE)
 
-**[Download](https://github.com/Tght1211/lan-proxy-gateway/releases/latest) · [Illustrated manual (Chinese)](docs/user-guide.md) · [AI Agent Skill](docs/agent-skill.md) · [CLI Reference](docs/commands.md) · [中文](README.md)**
+[**Download Latest**](https://github.com/Tght1211/lan-proxy-gateway/releases/latest) · [**3-Minute Quick Start**](#-3-minute-quick-start) · [**UI Showcase**](#-interface-showcase) · [**Architecture**](#-how-it-works--architecture) · [**AI Agent Skill**](#-step-4-prefer-hands-off-setup-use-the-ai-agent-skill) · [**简体中文**](README.md)
 
-![Live network overview showing devices, access methods, rules, and exits](docs/images/manual/01-overview.png)
+<br />
 
-## What you need
+<img src="docs/images/v4.6/01-overview-graphite.png" alt="LAN Proxy Gateway v4.6 Overview: Bento KPI cards, throughput sparkline, and blueprint traffic topology" width="100%" />
 
-- A Mac or full Linux computer that stays powered on and connected. macOS has a graphical app; Linux uses the CLI.
-- A working HTTP/SOCKS5 upstream, such as the local proxy port exposed by Clash, Mihomo, or sing-box. This project does not provide nodes or subscriptions.
-- For the recommended hotspot route: an Ethernet-connected Mac with Wi-Fi available for sharing.
+*Redesigned v4.6 native macOS console: Bento KPI cards, live top-bar speed & exit latency pills, blueprint traffic topology, and real-time health monitoring.*
 
-## Choose the right download
+</div>
 
-Open the latest Release and expand **Assets**. Choose for the **computer running the gateway**, not for the phone or console.
+---
 
-| Device / purpose | Download | Installation |
+## Why LAN Proxy Gateway?
+
+Already running **Clash Verge, Mihomo, or sing-box** on a Mac or Linux machine, and want your **PS5, Switch, Apple TV, TV, or phone** to share it cleanly without installing client apps on every device?
+
+| Scenario | How LAN Proxy Gateway Solves It |
+|---|---|
+| 🎮 **Consoles & TVs without proxy clients** | **Static Transparent Gateway** or **macOS Wi-Fi Hotspot** covers all IPv4 TCP apps transparently. PS5 streams YouTube smoothly while **keeping router public IPv6 Remote Play intact**; Apple Silicon PF checksum offloading is handled automatically |
+| 📱 **Phones & laptops with zero outage risk** | Built-in **HTTP / PAC proxy + native QR code**: scan on your phone without changing gateway or DNS. Other devices never lose internet if your Mac sleeps |
+| 🛡️ **Outage failover & Clash TUN coexistence** | **End-to-end health probing** automatically fails over to direct internet when upstream drops and recovers automatically. When **Clash Verge / Mihomo TUN** is active on the host, the gateway auto-shifts its Fake-IP range to `198.19.0.0/16` for seamless zero-config coexistence |
+| 🧠 **Zero manual rule maintenance** | **Direct-first automatic learning**: unmatched domains try direct first, fall back to proxy when unreachable, and learn exact-domain proxy rules automatically — plus inline per-device policy overrides |
+| 🤖 **Beginner-friendly AI control** | Ships with an official **AI Agent Skill (`lan-proxy-gateway-skill.zip`)**: hand it to Claude Code, Codex, or Antigravity to diagnose, configure, and manage routing conversationally |
+
+> This project shares an **existing** HTTP / SOCKS5 proxy on your host computer. It does **not** provide proxy nodes or subscriptions.
+
+---
+
+## How It Works & Architecture
+
+### 1. End-to-End Access & Forwarding Architecture
+
+A single Mac or Linux host runs the Go daemon handling **transparent interception (PF / iptables)**, **Fake-IP DNS**, **explicit HTTP / PAC proxy**, and **auto-learning routing**, while client devices stay completely untouched:
+
+```mermaid
+flowchart LR
+    subgraph LAN["LAN Devices (Zero Client Apps)"]
+        PS5["PS5 / Switch / Apple TV"]
+        Phone["iPhone / Android / iPad"]
+        PC["Laptops / Browsers"]
+    end
+
+    subgraph INGRESS["3 Access Modes (Pick What Fits)"]
+        M1["Static Transparent Gateway<br/>PF / iptables Redirect"]
+        M2["HTTP / PAC Proxy<br/>:17894 + Native PAC QR Code"]
+        M3["macOS Wi-Fi Hotspot<br/>Internet Sharing bridge100"]
+    end
+
+    subgraph CORE["LAN Proxy Gateway Core (Go Daemon)"]
+        DNS["Fake-IP Split DNS (:1053)<br/>Auto-shifts to 198.19/16 on Host TUN"]
+        RULE["Rule Engine + Auto-Learning<br/>Device Policy First · Ordered Rules"]
+        HEALTH["End-to-End Health & Failover<br/>Independent Proxy/Direct Probes"]
+        UI["macOS SwiftUI App / CLI / Agent API<br/>127.0.0.1:19090 (Bearer Token)"]
+    end
+
+    subgraph EGRESS["Egress & Internet"]
+        UP["Upstream Proxy (Clash Verge / Mihomo / sing-box)<br/>Zero-Config Host TUN Coexistence"]
+        DIRECT["Host Broadband Direct (DIRECT)"]
+        IPV6["Router Public IPv6 Pass-Through<br/>Preserves PS5 Remote Play"]
+    end
+
+    PS5 --> M1
+    PS5 -. "Public IPv6 Untouched" .-> IPV6
+    Phone --> M2
+    Phone --> M3
+    PC --> M2
+
+    M1 --> DNS
+    M1 --> RULE
+    M2 --> RULE
+    M3 --> DNS
+    M3 --> RULE
+
+    DNS -. "Domain Recovery" .-> RULE
+    HEALTH -. "Failover / Auto-Recovery" .-> RULE
+    UI -. "Hot Reload / Telemetry" .-> CORE
+
+    RULE -->|"PROXY"| UP
+    RULE -->|"DIRECT / Failover"| DIRECT
+```
+
+### 2. Smart Routing, Auto-Learning & Failover Flow
+
+```mermaid
+flowchart TD
+    REQ["Client Connection (TCP / HTTP CONNECT)"] --> DEV{"Device Override?<br/>(src-ip)"}
+    DEV -->|"Force Proxy"| CHK_PROXY
+    DEV -->|"Force Direct"| GO_DIRECT["Forward via DIRECT"]
+    DEV -->|"Reject"| DROP["Terminate Locally (REJECT)"]
+
+    DEV -->|"Default Routing"| MATCH{"Domain / IP Rule Match?<br/>(Manual + Learned)"}
+    MATCH -->|"PROXY"| CHK_PROXY{"Upstream Proxy Healthy?<br/>(End-to-End Probe)"}
+    MATCH -->|"DIRECT"| GO_DIRECT
+    MATCH -->|"REJECT"| DROP
+
+    MATCH -->|"No Rule Match"| TRY_DIRECT["Try Direct First<br/>(Wait for First Response)"]
+    TRY_DIRECT -->|"Responds"| DONE_D["Stay Direct"]
+    TRY_DIRECT -->|"Timeout / Failure"| TRY_PROXY["Auto-Retry via Proxy"]
+    TRY_PROXY -->|"Proxy Responds"| LEARN["Record Evidence -> Auto-Save<br/>Exact-Domain Proxy Rule"]
+    TRY_PROXY -->|"Both Failed"| BACKOFF["Do Not Learn · Cooldown Backoff"]
+
+    CHK_PROXY -->|"Healthy"| GO_PROXY["Forward via Upstream Proxy"]
+    CHK_PROXY -->|"Outage Detected"| FAIL_ACT{"Failover Policy<br/>(proxy_fail_action)"}
+    FAIL_ACT -->|"direct (default)"| GO_DIRECT
+    FAIL_ACT -->|"reject (fail-closed)"| DROP
+    FAIL_ACT -->|"keep-proxy"| GO_PROXY
+```
+
+---
+
+## Interface Showcase
+
+Built with native SwiftUI in `v4.6`, featuring layered surfaces, top accent highlights, Bento KPI cards, 5 built-in themes (**Graphite, Midnight, Light, Ocean, Cream**), and `⌘1–⌘5` / `⌘R` keyboard shortcuts:
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/images/v4.6/02-overview-midnight.png" alt="Midnight Theme Network Overview" /><br />
+      <sub><b>Midnight Theme</b> · Bento KPI cards, gradient throughput sparkline & blueprint topology</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/images/v4.6/03-devices-gateway.png" alt="Device Access and PS5 Guide" /><br />
+      <sub><b>Device Access</b> · 3-mode comparison, PS5/Switch/Phone guides & inline device policy switchers</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/images/v4.6/04-devices-pac-qr.png" alt="PAC QR Code Setup" /><br />
+      <sub><b>Automatic PAC Proxy</b> · Native CoreImage QR code for instant mobile setup</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/images/v4.6/05-connections.png" alt="Live Traffic Connections" /><br />
+      <sub><b>Connections</b> · Pause-refresh freeze, first-response latency (ms), colored pills & right-click routing</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/images/v4.6/06-rules.png" alt="Routing Rules Editor" /><br />
+      <sub><b>Rules & Auto-Learning</b> · Grouped rules, diff/three-way merge & batch accept/undo</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/images/v4.6/07-settings.png" alt="Settings and Diagnostics Center" /><br />
+      <sub><b>Settings & Diagnostics</b> · Failover policy, Host TUN coexistence, NAT check & filtered live logs</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## 3-Minute Quick Start
+
+### Step 1: Download for Your Gateway Host
+
+Open [**GitHub Releases (Latest)**](https://github.com/Tght1211/lan-proxy-gateway/releases/latest) and expand **Assets**. Pick the package for the **computer running the gateway** (phones, PS5, Switch, and TVs install nothing):
+
+| Host / Purpose | Download | How to Install |
 |---|---|---|
-| **Mac, graphical app (recommended)** | **`LANProxyGateway-vVERSION-macos-universal.dmg`** | macOS 13+; both Apple Silicon and Intel. Drag the app into Applications |
-| Mac CLI only (Apple Silicon / Intel) | `gateway-darwin-arm64.tar.gz` / `gateway-darwin-amd64.tar.gz` | Full CLI core without GUI |
-| Linux, Intel / AMD 64-bit | `gateway-linux-amd64.tar.gz` | Full Linux CLI; see the [installation guide](docs/download.md#linux) |
-| Linux, ARM 64-bit | `gateway-linux-arm64.tar.gz` | Full Linux CLI; verify the OS architecture with `uname -m` |
-| **AI Agent Skill (beginner-friendly)** | **`lan-proxy-gateway-skill.zip`** | Install into your AI agent for conversational setup, routing & diagnostics; see [Agent Skill](docs/agent-skill.md) |
-| Phone, tablet, PS5, Switch, Apple TV, TV | **No download** | Connect to the configured gateway network |
-| Windows as the gateway host | Not available | Windows hosting is currently unsupported |
+| **macOS Desktop App (Recommended)** | **`LANProxyGateway-vVERSION-macos-universal.dmg`** | macOS 13+; universal Apple Silicon & Intel. Drag into Applications |
+| macOS CLI Only (Apple Silicon / Intel) | `gateway-darwin-arm64.tar.gz` / `gateway-darwin-amd64.tar.gz` | Full CLI core without GUI |
+| Linux (x86_64 / amd64) | `gateway-linux-amd64.tar.gz` | Full Linux CLI; see [Linux install guide](docs/download.md#linux) |
+| Linux (ARM64 / Raspberry Pi) | `gateway-linux-arm64.tar.gz` | Full Linux CLI; verify architecture with `uname -m` |
+| **Hands-Off AI Setup** | **`lan-proxy-gateway-skill.zip`** | Official Agent Skill for Claude Code / Codex / Antigravity |
 
-Mac CLI users can choose `gateway-darwin-arm64` or `gateway-darwin-amd64`, with or without `.tar.gz`. `darwin` means macOS; `amd64` also covers Intel x86-64. Download either the archive or the executable, not both. The optional Skill ZIP is for AI agents; Source code is for developers; SHA256SUMS is a checksum list.
+---
 
-## Connect your first device
+### Step 2: Configure Your Upstream Proxy (30 seconds)
 
-For **Ethernet-connected Mac → Wi-Fi hotspot → client device**:
+1. Launch **LAN Proxy Gateway.app** and complete the administrator prompt on first core start.
+2. In **Overview (`⌘1`)**, click **Edit Proxy Source** and enter your local proxy (Clash Verge / Mihomo / sing-box), e.g., `HTTP` or `SOCKS5` at `127.0.0.1:7897`.
+3. Click **Test Proxy**, then **Apply**.
+4. **Using Clash Verge / Mihomo TUN mode on your Mac?** Keep it **ON** — `v4.6.2+` automatically detects the host `utun` interface and shifts its runtime Fake-IP range to `198.19.0.0/16` with zero extra configuration.
 
-1. **Install.** Open the universal DMG, drag LAN Proxy Gateway to Applications, and launch it there. If stopped, use the top-right **… → 启动核心** (Start core). Complete the administrator prompt when needed.
-2. **Configure the upstream.** In **网络总览** (Overview), choose **编辑代理源** (Edit proxy source). Enter the actual protocol, host, and port from your proxy software. Test, then apply. `127.0.0.1:7897` is only an example.
-3. **Create and take over the hotspot.** Open **设备接入 → Wi-Fi 热点 · 推荐 → 设置 Wi-Fi 与连接设备**. In macOS Internet Sharing, share Ethernet over Wi-Fi, configure the Wi-Fi options, and enable sharing. Return to the app and enable hotspot takeover.
-4. **Connect and verify.** Join the new Wi-Fi network on the client. Keep IP and DNS automatic and client proxy settings off. Open a website or store, then check that the device produces new entries in **流量记录** (Connections).
+---
 
-![Device access screen and Wi-Fi setup entry](docs/images/manual/03-devices.png)
+### Step 3: Connect Your Devices (Pick One Mode)
 
-The app's Wi-Fi name/password fields are a **memo**. Actual hotspot settings must be entered in macOS Internet Sharing. “Takeover enabled” confirms the core applied its rules; verify the website or game on the client as well.
+<details open>
+<summary><b>Option A: Phones / Tablets / Laptops — PAC QR Code (Recommended)</b></summary>
 
-The screenshots show an already configured installation, not a clean first launch. Addresses, ports, and counters are examples. [Capture notes](docs/images/manual/README.md).
+1. Open **Device Access (`⌘3`) → Automatic PAC**, and click **Enable Service** if not already listening.
+2. Scan the QR code (or copy the URL like `http://192.168.12.100:17890/proxy.pac`).
+3. On iOS / Android / macOS / Windows, set Wi-Fi Proxy to **Auto** and paste the PAC URL. Zero changes to IP/gateway/DNS, and zero outage risk if your Mac sleeps.
 
-## Other access methods
+</details>
 
-Choose one route for initial setup; do not combine their client instructions.
+<details>
+<summary><b>Option B: PS5 / Switch / Apple TV — Static Transparent Gateway (Preserves Public IPv6)</b></summary>
 
-| Method | When to use it | Client configuration |
-|---|---|---|
-| Wi-Fi hotspot | Ethernet-connected Mac | Join the Mac hotspot; automatic IP/DNS, proxy off |
-| HTTP proxy / PAC | Apps that honor proxy settings, including when the Mac has no Ethernet | Enable and save the gateway's HTTP listener; enter its LAN address and port or PAC URL. Keep existing IP/gateway/DNS |
-| Static gateway | Transparent access on an existing LAN, Mac or Linux host | Reserve a free client IP in the actual subnet; point its gateway at the host and configure gateway DNS as required |
+1. Open **Device Access (`⌘3`) → Static Transparent Gateway** and note your Mac's LAN IP.
+2. On **PS5**: `Settings → Network → Settings → Set Up Internet Connection → press Options → Advanced Settings`:
+   - **IP Address**: Manual (unused IP in your LAN subnet) · **Subnet Mask**: `255.255.255.0`
+   - **Default Gateway & Primary DNS**: your Mac's LAN IP · **Secondary DNS**: `0.0.0.0`
+   - **Proxy Server**: **Do Not Use**
+3. **Router Public IPv6 Remote Play**: Leave your router's IPv6 bridge **enabled** — transparent IPv4 routing handles YouTube/stores while public IPv6 Remote Play keeps working untouched.
 
-The HTTP listener defaults to port **17894**. It is separate from the **upstream proxy port**. The screenshots use a customized listener port, 17890. On another device, `127.0.0.1` refers to that device itself; use the gateway computer's LAN IP.
+</details>
 
-[HTTP steps](docs/user-guide.md#http) · [PAC](docs/user-guide.md#pac) · [Static gateway](docs/user-guide.md#static)
+<details>
+<summary><b>Option C: Ethernet Mac — Wi-Fi Hotspot (Zero Client Config)</b></summary>
 
-## After setup
+1. With your Mac connected over Ethernet, open **Device Access → Wi-Fi Hotspot** and follow the wizard to enable macOS Internet Sharing (`Ethernet → Wi-Fi`).
+2. Enable **Hotspot Takeover** in the app and connect your phone/console to that Wi-Fi with automatic IP/DNS and proxy off.
 
-- **Overview (`⌘1`)**: Bento KPI cards (active devices, real-time throughput sparkline, proxy/direct split, 5-min exit health), live top-bar speed/latency pills, blueprint traffic topology, one-click PAC copy, and proxy failover policy menu.
-- **Rules (`⌘2`)**: Rule editor with diff/merge + full-height Automatic Learning with batch accept/undo/restore.
-- **Device Access (`⌘3`)**: 3-mode comparison, PS5/Switch/iOS/Android/Apple TV step guides, CoreImage PAC QR code, and inline per-device policy switchers.
-- **Connections (`⌘4`)**: Pause-refresh freeze, timestamp & first-response latency (`ms`), inline failure reasons, colored `PROXY/DIRECT/REJECT` pills, and right-click routing/copy shortcuts.
-- **Settings (`⌘5`)**: Proxy failover & HTTP/PAC settings, built-in **Diagnostics Center** (component health, failover timeline, NAT/UPnP/Double-NAT check, one-click diagnostic report), 5 themes including **Midnight**, Updates, CLI & Agent Skill export, and full-height filtered **Live Logs**.
+</details>
 
-[Daily management](docs/user-guide.md#daily) · [Update app and core](docs/user-guide.md#update) · [Stop and restore networking](docs/user-guide.md#stop) · [Troubleshooting](docs/faq.md)
+<details>
+<summary><b>Option D: Cross-Platform Linux & macOS CLI Quick Start</b></summary>
 
-## Scope
+```bash
+sudo install -m 755 gateway /usr/local/bin/gateway
+sudo gateway install
+gateway egress proxy --type http --host 127.0.0.1 --port 7897
+gateway egress fail-action --action direct
+gateway status
+gateway agent snapshot
+```
 
-- **End-to-end outage failover (`v4.6.0+`)**: Configure `gateway egress fail-action --action direct|reject|keep-proxy` (default `direct` keeps all devices online across transparent TCP and HTTP/PAC if your upstream stops, recovering automatically when it returns).
-- **Apple Silicon PF fix & IPv6 coexistence (`v4.6.0+`)**: On macOS transparent gateway mode, the core automatically manages `hwcksum_rx` and reconciles LAN IP drift. You do **not** need to turn off router IPv6 bridge — consoles like PS5 keep public IPv6 Remote Play while IPv4 streaming routes transparently.
-- One HTTP/SOCKS5 upstream. Keep the upstream software running; node selection belongs there.
-- Primarily IPv4 TCP. HTTP/PAC only handles applications that honor proxy settings. No general UDP proxy or guaranteed NAT/latency improvement for games.
-- Hotspot and static gateway are alternate transparent access modes; changing modes affects existing clients. HTTP/PAC can run alongside either.
-- Traffic totals only cover data forwarded by this gateway, not all device traffic or a provider's bill. Daily aggregates persist; individual connections are limited to 72 hours / 2,000 entries in memory.
-- Closing the app window does not stop the background core. Restore client network settings before stopping/uninstalling.
-- Windows/OpenWrt hosting and IPv6 transparent proxying are unsupported.
+See [CLI Reference](docs/commands.md) for all commands.
 
-## Documentation and development
+</details>
 
-[Documentation index](docs/README.md) · [App reference and building](docs/app.md#build) · [CLI](docs/commands.md) · [Agent Skill](docs/agent-skill.md) · [Architecture](docs/architecture.md) · [Changelog](CHANGELOG.md)
+---
 
-For normal use, download a Release. Documentation describes released behavior; source branches may differ from release tags.
+### Step 4: Prefer Hands-Off Setup? Use the AI Agent Skill
+
+Export **`lan-proxy-gateway-skill.zip`** from **Settings → CLI & Agent** (or download from Releases), install it into your local AI agent (Claude Code, Codex, Antigravity, etc.), and ask in plain language:
+- *"Inspect my LAN Proxy Gateway status, configure proxy outage failover to direct, and help me set up my PS5 while preserving public IPv6."*
+- *"Check why this domain failed from my phone and add an exact proxy rule without disturbing existing rules."*
+
+See [Agent Skill Guide](docs/agent-skill.md).
+
+---
+
+## Scope & Notes
+
+- Keep the gateway host and upstream proxy software running. Closing the app window does not stop the background daemon.
+- Wi-Fi Hotspot and Static Transparent Gateway are mutually exclusive transparent modes; HTTP / PAC can run alongside either.
+- Primarily handles IPv4 TCP (leaving public IPv6 pass-through intact). HTTP/PAC covers proxy-aware apps only; generic game UDP / NAT type changes are not guaranteed.
+- Traffic counters reflect data forwarded by this gateway only. Windows and OpenWrt hosts are currently unsupported.
+
+---
+
+## Documentation
+
+[Documentation Index](docs/README.md) · [Illustrated Manual (Chinese)](docs/user-guide.md) · [Downloads & Linux Install](docs/download.md) · [CLI Reference](docs/commands.md) · [Agent Skill](docs/agent-skill.md) · [App Reference & Building](docs/app.md#build) · [Troubleshooting FAQ](docs/faq.md) · [Architecture](docs/architecture.md) · [Changelog](CHANGELOG.md)
 
 [MIT License](LICENSE)
