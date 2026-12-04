@@ -7,16 +7,56 @@ import UniformTypeIdentifiers
 
 struct Panel<Content: View>: View {
     var fillHeight = false
+    var padding: CGFloat = 20
+    var accent: Color? = nil
     @ViewBuilder let content: Content
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.radius, style: .continuous)
         VStack(alignment: .leading, spacing: 0) { content }
-            .padding(22)
+            .padding(padding)
             .frame(maxWidth: .infinity, alignment: .topLeading)
             .frame(maxHeight: fillHeight ? .infinity : nil, alignment: .topLeading)
-            .background(Theme.panel)
-            .overlay(RoundedRectangle(cornerRadius: Theme.radius).stroke(Theme.border, lineWidth: Theme.borderWidth))
-            .clipShape(RoundedRectangle(cornerRadius: Theme.radius))
-            .shadow(color: Color.black.opacity(Theme.shadowOpacity), radius: Theme.shadowRadius, y: 2)
+            .background(
+                ZStack(alignment: .top) {
+                    Theme.panel
+                    if let accent {
+                        LinearGradient(
+                            colors: [accent.opacity(Theme.palette.isDark ? 0.10 : 0.06), .clear],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .frame(height: 68)
+                    }
+                }
+            )
+            .overlay(alignment: .top) {
+                if let accent {
+                    Rectangle()
+                        .fill(
+                            LinearGradient(
+                                colors: [accent.opacity(0.0), accent.opacity(0.85), accent.opacity(0.0)],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .frame(height: 2)
+                }
+            }
+            .overlay(
+                shape.stroke(
+                    LinearGradient(
+                        colors: [
+                            (Theme.palette.isDark ? Color.white.opacity(0.11) : Theme.border.opacity(0.95)),
+                            Theme.border.opacity(Theme.palette.isDark ? 0.55 : 0.7)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: max(Theme.borderWidth, 0.8)
+                )
+            )
+            .clipShape(shape)
+            .shadow(color: Color.black.opacity(Theme.shadowOpacity), radius: Theme.shadowRadius, y: 4)
     }
 }
 
@@ -84,10 +124,51 @@ struct EmptyTelemetry: View {
     var body: some View { VStack(spacing: 9) { Image(systemName: icon).font(.title2).foregroundStyle(Theme.muted); Text(text).font(.caption).foregroundStyle(Theme.muted) }.frame(maxWidth: .infinity, maxHeight: .infinity).padding(24) }
 }
 
+struct CopyButton: View {
+    @EnvironmentObject private var model: AppModel
+    let value: String
+    var label: String? = nil
+    var compact: Bool = true
+    @State private var copied = false
+
+    var body: some View {
+        Button {
+            model.copyToClipboard(value, label: label)
+            copied = true
+            Task {
+                try? await Task.sleep(nanoseconds: 1_400_000_000)
+                copied = false
+            }
+        } label: {
+            if compact {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(copied ? Theme.lime : Theme.cyan)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            } else {
+                Label(copied ? "已复制" : "复制", systemImage: copied ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 12, weight: .medium))
+            }
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(copied ? Theme.lime : Theme.cyan)
+        .help(label.map { "复制\($0)" } ?? "复制到剪贴板")
+    }
+}
+
 struct SetupValue: View {
     let label: String, value: String
     init(_ label: String, _ value: String) { self.label = label; self.value = value }
-    var body: some View { VStack(alignment: .leading, spacing: 6) { Text(label).font(.caption).foregroundStyle(Theme.muted); HStack(spacing: 7) { Text(value).font(.system(.body, design: .monospaced)); Button { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(value, forType: .string) } label: { Image(systemName: "doc.on.doc") }.buttonStyle(.plain).foregroundStyle(Theme.cyan) } } }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(label).font(.caption).foregroundStyle(Theme.muted)
+            HStack(spacing: 6) {
+                Text(value).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                CopyButton(value: value, label: label)
+            }
+        }
+    }
 }
 
 struct QualityRow: View {

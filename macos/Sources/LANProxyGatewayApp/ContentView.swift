@@ -16,6 +16,7 @@ struct ContentView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.accessibilityReduceMotion) private var reducedMotion
     @State private var pageCache = AppSectionCache()
+    @State private var hoveredSection: AppSection?
 
     var body: some View {
         // Swap the palette before subviews evaluate; .id forces a full rebuild
@@ -54,6 +55,9 @@ struct ContentView: View {
                 if model.coreUpgradeRecommended {
                     CoreCompatibilityBar()
                 }
+                if model.isProxyDown || !model.crashedComponents.isEmpty {
+                    EgressHealthBanner()
+                }
                 detail
             }
             .background(Theme.canvasBackground)
@@ -62,35 +66,265 @@ struct ContentView: View {
 
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("LAN Proxy\nGateway").font(.system(size: 19, weight: .bold))
-                .tracking(-0.4).padding(.horizontal, 8).padding(.top, 30).padding(.bottom, 28)
-            VStack(spacing: 5) {
-                ForEach(AppSection.allCases) { section in
+            // Brand header
+            HStack(spacing: 11) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [Theme.cyan, Theme.cyan.opacity(0.65)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .shadow(color: Theme.cyan.opacity(0.32), radius: 8, y: 3)
+                    StudioIcon("point.3.connected.trianglepath.dotted")
+                        .frame(width: 19, height: 19)
+                        .foregroundStyle(Theme.canvas)
+                }
+                .frame(width: 36, height: 36)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("LAN Proxy")
+                        .font(.system(size: 15, weight: .bold))
+                        .tracking(-0.3)
+                    HStack(spacing: 5) {
+                        Text("Gateway")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Theme.muted)
+                        Text("v\(model.appVersion)")
+                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(Theme.cyan)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Theme.soft)
+                            .clipShape(Capsule())
+                    }
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.top, 26)
+            .padding(.bottom, 16)
+
+            if model.isConfigured {
+                let isHotspot = model.status?.accessMode == "hotspot"
+                HStack(spacing: 6) {
+                    Image(systemName: isHotspot ? "wifi" : "network")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(Theme.cyan)
+                    Text(isHotspot ? "Wi-Fi 热点模式" : "局域网旁路由")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Theme.text.opacity(0.9))
+                    Spacer(minLength: 0)
+                    if model.status?.httpProxy?.enabled == true {
+                        Text("PAC")
+                            .font(.system(size: 9, weight: .bold, design: .monospaced))
+                            .foregroundStyle(Theme.lime)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(Theme.lime.opacity(0.14))
+                            .clipShape(Capsule())
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(Theme.panel.opacity(0.75))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Theme.border.opacity(0.75), lineWidth: 0.8))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .padding(.horizontal, 4)
+                .padding(.bottom, 18)
+            }
+
+            Text("导航")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(Theme.muted.opacity(0.8))
+                .padding(.horizontal, 10)
+                .padding(.bottom, 6)
+
+            VStack(spacing: 4) {
+                ForEach(Array(AppSection.allCases.enumerated()), id: \.element.id) { idx, section in
+                    let selected = model.selectedSection == section
+                    let hovered = hoveredSection == section
                     Button {
-                        if model.selectedSection != section { model.selectedSection = section }
+                        if !selected { model.selectedSection = section }
                     } label: {
                         HStack(spacing: 10) {
-                            StudioIcon(section.systemImage).frame(width: 18, height: 18)
-                            Text(section.rawValue).font(.system(size: 13, weight: model.selectedSection == section ? .semibold : .regular))
-                            Spacer(minLength: 0)
-                        }.foregroundStyle(model.selectedSection == section ? Theme.cyan : Theme.muted)
-                            .padding(.horizontal, 11).padding(.vertical, 12)
-                            .background(model.selectedSection == section ? Theme.soft : .clear)
-                            .clipShape(RoundedRectangle(cornerRadius: 8)).contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityAddTraits(model.selectedSection == section ? [.isSelected] : [])
+                            RoundedRectangle(cornerRadius: 2)
+                                .fill(selected ? Theme.cyan : .clear)
+                                .frame(width: 3, height: 16)
+                            StudioIcon(section.systemImage)
+                                .frame(width: 17, height: 17)
+                                .foregroundStyle(selected ? Theme.cyan : (hovered ? Theme.text : Theme.muted))
+                            Text(section.rawValue)
+                                .font(.system(size: 13, weight: selected ? .semibold : .medium))
+                                .foregroundStyle(selected ? Theme.text : (hovered ? Theme.text.opacity(0.9) : Theme.muted))
+                            Spacer(minLength: 4)
+                            sidebarBadge(for: section)
+                        }
+                        .padding(.leading, 6)
+                        .padding(.trailing, 10)
+                        .padding(.vertical, 9)
+                        .background(
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .fill(selected ? Theme.soft : (hovered ? Theme.panelRaised.opacity(0.65) : .clear))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .stroke(selected ? Theme.cyan.opacity(0.32) : .clear, lineWidth: 0.8)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { isOver in
+                        hoveredSection = isOver ? section : (hoveredSection == section ? nil : hoveredSection)
+                    }
+                    .help("\(section.rawValue) (⌘\(idx + 1))")
+                    .accessibilityAddTraits(selected ? [.isSelected] : [])
                 }
             }
             Spacer()
-            VStack(alignment: .leading, spacing: 8) {
+
+            // Footer live gateway card
+            VStack(alignment: .leading, spacing: 9) {
                 HStack(spacing: 7) {
-                    Circle().fill(model.isRunning ? Theme.lime : Theme.muted).frame(width: 6, height: 6)
-                    Text(model.isRunning ? "网关运行中" : "网关已停止").font(.system(size: 11))
+                    ZStack {
+                        Circle()
+                            .fill(sidebarStatusColor.opacity(0.28))
+                            .frame(width: 13, height: 13)
+                        Circle()
+                            .fill(sidebarStatusColor)
+                            .frame(width: 7, height: 7)
+                    }
+                    Text(sidebarStatusText)
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Spacer(minLength: 0)
+                    if let uptime = model.stats?.uptimeSec, model.isRunning {
+                        Text(compactUptime(uptime))
+                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                            .foregroundStyle(Theme.muted)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Theme.panelRaised)
+                            .clipShape(Capsule())
+                    }
                 }
-                Text(model.status?.gateway.localIP.nonEmpty ?? "等待网络检测")
-                    .font(.system(size: 11, design: .monospaced)).foregroundStyle(Theme.muted)
-            }.padding(8).padding(.bottom, 16)
-        }.padding(.horizontal, 12).background(Theme.sidebar)
-            .navigationSplitViewColumnWidth(min: 170, ideal: 180, max: 210)
+                if let ip = model.status?.gateway.localIP.nonEmpty {
+                    HStack(spacing: 4) {
+                        Text(ip)
+                            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                            .foregroundStyle(Theme.text.opacity(0.85))
+                        Spacer(minLength: 0)
+                        CopyButton(value: ip, label: "网关 IP")
+                    }
+                } else {
+                    Text("等待网络检测")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(Theme.muted)
+                }
+                Divider().overlay(Theme.border.opacity(0.6))
+                HStack(spacing: 6) {
+                    Button {
+                        if model.isRunning { model.restart() } else { model.initializeAndStart() }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: model.isRunning ? "arrow.triangle.2.circlepath" : "play.fill")
+                                .font(.system(size: 10))
+                            Text(model.isRunning ? "重启" : "启动")
+                                .font(.system(size: 11, weight: .medium))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .background(Theme.panelRaised)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(model.isBusy)
+
+                    if model.isRunning {
+                        Button {
+                            model.stop()
+                        } label: {
+                            Image(systemName: "stop.fill")
+                                .font(.system(size: 10))
+                                .foregroundStyle(Theme.coral)
+                                .frame(width: 28, height: 24)
+                                .background(Theme.coral.opacity(0.12))
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(model.isBusy)
+                        .help("停止核心服务")
+                    }
+                }
+            }
+            .padding(11)
+            .background(Theme.panel.opacity(0.9))
+            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .stroke(sidebarStatusColor.opacity(model.isRunning ? 0.35 : 0.2), lineWidth: 0.9)
+            )
+            .shadow(color: Color.black.opacity(Theme.shadowOpacity * 0.6), radius: 8, y: 2)
+            .padding(.bottom, 14)
+        }
+        .padding(.horizontal, 12)
+        .background(Theme.sidebar)
+        .overlay(alignment: .trailing) {
+            Rectangle().fill(Theme.border.opacity(0.55)).frame(width: 0.8)
+        }
+        .navigationSplitViewColumnWidth(min: 204, ideal: 214, max: 238)
+    }
+
+    private var sidebarStatusColor: Color {
+        if !model.isRunning { return Theme.muted }
+        if model.isProxyDown || !model.crashedComponents.isEmpty { return Theme.coral }
+        return Theme.lime
+    }
+
+    private var sidebarStatusText: String {
+        if !model.isRunning { return "网关已停止" }
+        if model.isProxyDown { return "已降级直连" }
+        if !model.crashedComponents.isEmpty { return "组件异常" }
+        return "网关运行中"
+    }
+
+    @ViewBuilder
+    private func sidebarBadge(for section: AppSection) -> some View {
+        switch section {
+        case .overview:
+            if model.isProxyDown || !model.crashedComponents.isEmpty {
+                Circle().fill(Theme.coral).frame(width: 7, height: 7)
+            }
+        case .rules:
+            if model.pendingLearningCount > 0 {
+                Text("\(model.pendingLearningCount)")
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(Theme.yellow)
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(Theme.yellow.opacity(0.16))
+                    .clipShape(Capsule())
+            }
+        case .devices:
+            if model.activeDeviceCount > 0 {
+                Text("\(model.activeDeviceCount)")
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(Theme.muted)
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(Theme.panelRaised.opacity(0.85))
+                    .clipShape(Capsule())
+            }
+        default:
+            EmptyView()
+        }
+    }
+
+    private func compactUptime(_ seconds: Int64) -> String {
+        if seconds < 60 { return "\(seconds)s" }
+        let mins = seconds / 60
+        if mins < 60 { return "\(mins)m" }
+        let hours = mins / 60
+        if hours < 24 { return "\(hours)h" }
+        return "\(hours / 24)d"
     }
 
     private var detail: some View {
@@ -148,43 +382,236 @@ struct CoreCompatibilityBar: View {
     }
 }
 
+struct EgressHealthBanner: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var showTimeline = false
+    @State private var testing = false
+
+    private var failActionLabel: String {
+        switch model.proxyFailAction {
+        case "reject": return "故障时拒绝连接（防直连泄漏）"
+        case "keep-proxy": return "保持代理（不自动回退）"
+        default: return "已自动切换直连兜底"
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(Theme.coral)
+            VStack(alignment: .leading, spacing: 2) {
+                if model.isProxyDown {
+                    Text("上游代理健康探测异常 · \(failActionLabel)")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.text)
+                } else {
+                    let names = model.crashedComponents.map(\.name).joined(separator: "、")
+                    Text("核心子组件异常：\(names)")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.text)
+                }
+                if let last = model.stats?.egressHealth?.actions.last?.text {
+                    Text(last)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.muted)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 8)
+            if let actions = model.stats?.egressHealth?.actions, !actions.isEmpty {
+                Button("事件记录") { showTimeline = true }
+                    .font(.system(size: 11, weight: .medium))
+                    .popover(isPresented: $showTimeline, arrowEdge: .bottom) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("出口熔断与恢复记录").font(.system(size: 13, weight: .semibold))
+                            ForEach(actions.suffix(8).reversed()) { item in
+                                HStack(alignment: .top, spacing: 8) {
+                                    Text(item.at.formatted(date: .omitted, time: .standard))
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(Theme.muted)
+                                    Text(item.text).font(.system(size: 11))
+                                }
+                            }
+                        }
+                        .padding(14)
+                        .frame(width: 360)
+                    }
+            }
+            Menu {
+                Button("故障时自动切换直连（推荐）") { Task { await model.setProxyFailAction("direct") } }
+                Button("故障时拒绝连接（防直连泄漏）") { Task { await model.setProxyFailAction("reject") } }
+                Button("保持代理（不自动回退）") { Task { await model.setProxyFailAction("keep-proxy") } }
+            } label: {
+                Text("兜底策略")
+                    .font(.system(size: 11, weight: .medium))
+            }
+            .disabled(model.isBusy)
+
+            Button(testing ? "检测中..." : "复测代理") {
+                testing = true
+                Task {
+                    let res = await model.testProxyAsync()
+                    testing = false
+                    if res.ok { model.showNotice(res.message) } else { model.errorMessage = res.message }
+                    await model.refresh(silent: true)
+                }
+            }
+            .font(.system(size: 11, weight: .medium))
+            .disabled(testing || model.isBusy)
+        }
+        .padding(.horizontal, 22).padding(.vertical, 10)
+        .background(Theme.coral.opacity(0.11))
+        .overlay(alignment: .bottom) { Divider().overlay(Theme.coral.opacity(0.35)) }
+    }
+}
+
 struct TopBar: View {
     @EnvironmentObject private var model: AppModel
     @State private var proxySheet = false
     @State private var directSheet = false
+
+    private var proxyDotColor: Color {
+        guard let healthy = model.isProxyHealthy else { return Theme.muted }
+        return healthy ? Theme.lime : Theme.coral
+    }
+
+    private var directDotColor: Color {
+        guard let healthy = model.isDirectHealthy else { return model.isRunning ? Theme.lime : Theme.muted }
+        return healthy ? Theme.lime : Theme.coral
+    }
+
+    private var sectionSubtitle: String {
+        switch model.selectedSection ?? .overview {
+        case .overview: return "全局网络状态、流量航路与出口健康"
+        case .rules: return "分流规则优先级与自动学习策略"
+        case .devices: return "多终端接入配置、PAC 二维码与设备策略"
+        case .connections: return "实时连接监控、响应延迟与单域名快捷分流"
+        case .settings: return "接入参数、网络诊断体检与运行日志"
+        }
+    }
+
+    private var latestTraffic: TrafficPoint? {
+        model.stats?.relay.traffic.last
+    }
+
     var body: some View {
         HStack(spacing: 12) {
-            Text(model.selectedSection?.rawValue ?? "网络总览")
-                .font(.system(size: 25, weight: .semibold)).tracking(-0.6)
-            Spacer()
+            VStack(alignment: .leading, spacing: 2) {
+                Text(model.selectedSection?.rawValue ?? "网络总览")
+                    .font(.system(size: 22, weight: .bold))
+                    .tracking(-0.5)
+                Text(sectionSubtitle)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.muted)
+            }
+            Spacer(minLength: 12)
             if model.isBusy { ProgressView().controlSize(.small) }
-            HStack(spacing: 14) {
-                Text("出口").foregroundStyle(Theme.muted)
+
+            if model.isRunning, let pt = latestTraffic {
+                HStack(spacing: 10) {
+                    HStack(spacing: 3) {
+                        Image(systemName: "arrow.down").font(.system(size: 9.5, weight: .bold)).foregroundStyle(Theme.cyan)
+                        Text(speed(pt.down)).font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                    }
+                    HStack(spacing: 3) {
+                        Image(systemName: "arrow.up").font(.system(size: 9.5, weight: .bold)).foregroundStyle(Theme.yellow)
+                        Text(speed(pt.up)).font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                    }
+                }
+                .padding(.horizontal, 11)
+                .frame(height: 32)
+                .background(Theme.panel)
+                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(Theme.border.opacity(0.85), lineWidth: 0.8))
+                .help("当前实时下载 / 上传吞吐速度")
+            }
+
+            HStack(spacing: 12) {
                 if model.status?.proxy?.isEmpty == false {
+                    let proxyMS = model.stats?.health(for: "proxy")?.latencyMS
                     Button { proxySheet = true } label: {
                         HStack(spacing: 6) {
-                            Circle().fill(model.stats?.health.healthy == true ? Theme.lime : Theme.muted).frame(width: 6,height: 6)
-                            Text("代理")
+                            Circle().fill(proxyDotColor).frame(width: 7, height: 7)
+                            Text(model.isProxyDown ? "代理(降级)" : "代理")
+                                .foregroundStyle(model.isProxyDown ? Theme.coral : Theme.text)
+                            if !model.isProxyDown, let ms = proxyMS, ms > 0 {
+                                Text("\(Int(ms.rounded()))ms")
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundStyle(Theme.muted)
+                            }
                         }
                     }.buttonStyle(.plain)
                 }
+                Divider().frame(height: 14)
+                let directMS = model.stats?.health(for: "direct")?.latencyMS
                 Button { directSheet = true } label: {
-                    HStack(spacing: 6) { Circle().fill(model.isRunning ? Theme.lime : Theme.muted).frame(width: 6,height: 6); Text("直连") }
+                    HStack(spacing: 6) {
+                        Circle().fill(directDotColor).frame(width: 7, height: 7)
+                        Text("直连")
+                        if let ms = directMS, ms > 0 {
+                            Text("\(Int(ms.rounded()))ms")
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(Theme.muted)
+                        }
+                    }
                 }.buttonStyle(.plain)
-            }.font(.system(size: 12)).padding(.horizontal, 12).padding(.vertical, 11)
-                .background(Theme.panel).clipShape(RoundedRectangle(cornerRadius: 9))
+            }
+            .font(.system(size: 12, weight: .medium))
+            .padding(.horizontal, 12)
+            .frame(height: 32)
+            .background(Theme.panel)
+            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(Theme.border.opacity(0.85), lineWidth: 0.8))
+
+            Button {
+                Task { await model.refresh() }
+            } label: {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 13, weight: .medium))
+                    .frame(width: 32, height: 32)
+                    .background(Theme.panel)
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(Theme.border.opacity(0.85), lineWidth: 0.8))
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Theme.text)
+            .disabled(model.isBusy)
+            .help("刷新状态 (⌘R)")
+
             Menu {
-                Button("刷新状态") { Task { await model.refresh() } }
+                Button("刷新状态 (⌘R)") { Task { await model.refresh() } }
+                Button("复制诊断报告") { model.copyToClipboard(model.buildDiagnosticReport(), label: "诊断报告") }
+                Divider()
                 if model.isRunning {
                     Button("重启核心") { model.restart() }
                     Button("停止核心", role: .destructive) { model.stop() }
-                } else { Button("启动核心") { model.initializeAndStart() } }
-            } label: { Image(systemName: "ellipsis").font(.system(size: 17)) }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 22).help("核心操作")
-        }.padding(.horizontal, 22).padding(.top, 16).padding(.bottom, 6)
-            .background(Theme.canvas)
-            .sheet(isPresented: $proxySheet) { NetworkSheetContent(destination: .proxy) }
-            .sheet(isPresented: $directSheet) { NetworkSheetContent(destination: .direct) }
+                } else {
+                    Button("启动核心") { model.initializeAndStart() }
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Theme.text)
+                    .frame(width: 32, height: 32)
+                    .background(Theme.panel)
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(Theme.border.opacity(0.85), lineWidth: 0.8))
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("核心操作")
+        }
+        .padding(.horizontal, 22)
+        .padding(.top, 14)
+        .padding(.bottom, 12)
+        .background(Color.clear)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Theme.border.opacity(0.45)).frame(height: 0.7)
+        }
+        .sheet(isPresented: $proxySheet) { NetworkSheetContent(destination: .proxy) }
+        .sheet(isPresented: $directSheet) { NetworkSheetContent(destination: .direct) }
     }
 }
 

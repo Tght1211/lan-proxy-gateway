@@ -36,13 +36,19 @@ func (s *Server) dialExplicit(ctx context.Context, srcIP, target string, timeout
 			s.tracker.RecordRejected(srcIP, host, n, "http-proxy")
 			return nil, fmt.Errorf("connection rejected by routing rule")
 		}
-		action, _ := s.proxyFailAction.Load().(string)
-		if via && !matched && (action == "" || action == "direct") {
-			directFirst = s.preferDirect(via, matched, policy)
-			if directFirst {
-				d, fallback, via = policy.direct, policy.proxy, false
-			} else {
-				fallback = policy.direct
+		if s.monitor.isDown() && s.proxyFailoverAllowed() && policy.direct != nil {
+			if via {
+				d, fallback, via = policy.direct, nil, false
+			}
+		} else {
+			action, _ := s.proxyFailAction.Load().(string)
+			if via && !matched && (action == "" || action == "direct") {
+				directFirst = s.preferDirect(via, matched, policy)
+				if directFirst {
+					d, fallback, via = policy.direct, policy.proxy, false
+				} else {
+					fallback = policy.direct
+				}
 			}
 		}
 	} else if holder := s.dialer.Load(); holder != nil {

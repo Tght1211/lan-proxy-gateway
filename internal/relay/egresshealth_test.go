@@ -92,3 +92,46 @@ func TestEgressMonitorSnapshotConcurrentOutage(t *testing.T) {
 	}
 	t.Fatal("outage not detected")
 }
+
+func TestEgressMonitorEndToEndProbeFailoverAndRecovery(t *testing.T) {
+	m := newEgressMonitor(newProxyHealth())
+	m.setProxy("127.0.0.1:7897", nil)
+
+	// Single transient failure must not flap global outage.
+	m.reportProxyProbe(false)
+	if m.isDown() {
+		t.Fatal("single failed probe should not trip outage")
+	}
+
+	// Second consecutive failure trips outage even while local port stays open.
+	m.reportProxyProbe(false)
+	if !m.isDown() {
+		t.Fatal("consecutive failed probes should trip global outage")
+	}
+	snap := m.snapshot()
+	if !snap.ProxyDown || snap.Since.IsZero() || len(snap.Actions) == 0 {
+		t.Fatalf("unexpected outage snapshot: %+v", snap)
+	}
+
+	// If local port is also down, probe recovery alone must not clear outage.
+	m.updatePortStatus(false)
+	m.reportProxyProbe(true)
+	if !m.isDown() {
+		t.Fatal("outage must remain active while port is still down")
+	}
+	m.updatePortStatus(true)
+	if m.isDown() {
+		t.Fatal("outage should clear once both port and probe recover")
+	}
+
+	// Switching to direct mode clears any active outage.
+	m.reportProxyProbe(false)
+	m.reportProxyProbe(false)
+	if !m.isDown() {
+		t.Fatal("expected outage before clearing proxy")
+	}
+	m.setProxy("", nil)
+	if m.isDown() {
+		t.Fatal("clearing proxy must clear outage")
+	}
+}

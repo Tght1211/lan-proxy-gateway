@@ -224,3 +224,63 @@ func TestExplicitFallbackUsesProxyBudget(t *testing.T) {
 	}
 	c.Close()
 }
+
+func TestExplicitGlobalProxyOutageFailover(t *testing.T) {
+	var proxyCalls, directCalls int
+	makeDialer := func(counter *int) Dialer {
+		return dialerFunc(func(context.Context, string, string) (net.Conn, error) {
+			*counter++
+			a, b := net.Pipe()
+			b.Close()
+			return a, nil
+		})
+	}
+	s := New(Options{})
+	s.SetProxyFailAction("direct")
+	s.SetRouting("proxy", makeDialer(&directCalls), makeDialer(&proxyCalls), []RouteRule{
+		{Type: "domain", Value: "example.com", Action: "proxy"},
+		{Type: "domain", Value: "blocked.example", Action: "reject"},
+	})
+
+	// Trip global outage via consecutive failed end-to-end probes.
+	s.ReportProxyProbe(false)
+	s.ReportProxyProbe(false)
+
+	// Matched proxy rule fails over to direct during outage.
+	conn, err := s.DialExplicit(context.Background(), "192.168.12.20", "example.com:443")
+	if err != nil {
+		t.Fatalf("expected direct failover, got %v", err)
+	}
+	conn.Close()
+	if directCalls != 1 || proxyCalls != 0 {
+		t.Fatalf("during outage direct=%d proxy=%d, want 1/0", directCalls, proxyCalls)
+	}
+
+	// Reject rules still reject during outage.
+	if _, err := s.DialExplicit(context.Background(), "192.168.12.20", "blocked.example:443"); err == nil {
+		t.Fatal("reject rule must still reject during outage")
+	}
+
+	// Fail-closed ("reject") must not leak direct during outage.
+	s.SetProxyFailAction("reject")
+	conn, err = s.DialExplicit(context.Background(), "192.168.12.20", "example.com:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	if proxyCalls != 1 || directCalls != 1 {
+		t.Fatalf("fail-closed should keep proxy path: direct=%d proxy=%d", directCalls, proxyCalls)
+	}
+
+	// Recovery returns matched proxy rule back to proxy under "direct" policy.
+	s.SetProxyFailAction("direct")
+	s.ReportProxyProbe(true)
+	conn, err = s.DialExplicit(context.Background(), "192.168.12.20", "example.com:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	if proxyCalls != 2 || directCalls != 1 {
+		t.Fatalf("after recovery direct=%d proxy=%d, want 1/2", directCalls, proxyCalls)
+	}
+}

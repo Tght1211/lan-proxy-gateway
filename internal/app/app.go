@@ -39,10 +39,26 @@ type App struct {
 	// cfgMu guards Cfg against daemon goroutines (config watcher, API
 	// handlers, supervisor) swapping/reading it concurrently. CLI/console
 	// processes are effectively single-threaded but use the accessors too.
-	cfgMu          sync.RWMutex
-	health         *healthState
-	directHealth   *healthState
-	supervisorOnce sync.Once
+	cfgMu           sync.RWMutex
+	health          *healthState
+	directHealth    *healthState
+	proxyHealthHook func(bool)
+	supervisorOnce  sync.Once
+}
+
+func (a *App) setProxyHealthHook(fn func(bool)) {
+	a.cfgMu.Lock()
+	defer a.cfgMu.Unlock()
+	a.proxyHealthHook = fn
+}
+
+func (a *App) notifyProxyHealth(ok bool) {
+	a.cfgMu.RLock()
+	fn := a.proxyHealthHook
+	a.cfgMu.RUnlock()
+	if fn != nil {
+		fn(ok)
+	}
 }
 
 // getCfg returns the current config under read lock (daemon-safe).
@@ -116,6 +132,24 @@ func (a *App) SetEgress(ctx context.Context, e config.EgressConfig, probe bool) 
 	}
 	a.Cfg.Egress = e
 	if err := a.Save(); err != nil {
+		return err
+	}
+	a.pokeReload()
+	return nil
+}
+
+// SetProxyFailAction updates proxy_failure.action (direct | reject | keep-proxy)
+// and notifies the running daemon to hot-apply it.
+func (a *App) SetProxyFailAction(action string) error {
+	action = strings.ToLower(strings.TrimSpace(action))
+	if action == "" {
+		action = config.ProxyFailDirect
+	}
+	_, err := a.updateConfig(func(next *config.Config) (bool, error) {
+		next.ProxyFailure.Action = action
+		return true, nil
+	})
+	if err != nil {
 		return err
 	}
 	a.pokeReload()

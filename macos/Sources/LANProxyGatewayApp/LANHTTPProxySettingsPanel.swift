@@ -45,20 +45,14 @@ struct LANHTTPProxySettingsPanel: View {
                     Toggle("启用", isOn: $enabled).labelsHidden().toggleStyle(.switch)
                 }
                 SettingsRow(title: "服务器地址", detail: address) {
-                    Button("复制地址") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(address, forType: .string)
-                    }.buttonStyle(StudioButtonStyle())
+                    CopyButton(value: address, label: "服务器地址", compact: false)
                 }
                 SettingsRow(title: "HTTP 代理端口", detail: "客户端的 HTTP 与 HTTPS 代理填写同一端口") {
                     TextField("17894", text: $port).textFieldStyle(StudioFieldStyle()).frame(width: 140)
                 }
                 if let saved = model.status?.httpProxy, saved.enabled {
-                    SettingsRow(title: "自动代理 PAC", detail: "使用已保存的端口；PAC 与手动代理共用服务") {
-                        Button("复制 PAC 网址") {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString("http://\(address):\(saved.port)/proxy.pac", forType: .string)
-                        }.buttonStyle(StudioButtonStyle())
+                    SettingsRow(title: "自动代理 PAC", detail: "http://\(address):\(saved.port)/proxy.pac") {
+                        CopyButton(value: "http://\(address):\(saved.port)/proxy.pac", label: "PAC 网址", compact: false)
                     }
                 }
                 SettingsRow(title: "认证方式", detail: "这是局域网设备的接入凭据，与上游 VPN 代理账号独立") {

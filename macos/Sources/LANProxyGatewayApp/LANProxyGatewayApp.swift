@@ -22,5 +22,20 @@ struct LANProxyGatewayApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1280, height: 820)
+        .commands {
+            CommandMenu("导航与操作") {
+                ForEach(Array(AppSection.allCases.enumerated()), id: \.element.id) { index, section in
+                    Button(section.rawValue) {
+                        model.selectedSection = section
+                    }
+                    .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
+                }
+                Divider()
+                Button("刷新状态") {
+                    Task { await model.refresh() }
+                }
+                .keyboardShortcut("r", modifiers: .command)
+            }
+        }
     }
 }

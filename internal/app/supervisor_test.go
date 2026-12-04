@@ -111,3 +111,28 @@ func TestProbeHealthCancellation(t *testing.T) {
 		t.Fatalf("cancelled probe snapshot: %+v", snapshot)
 	}
 }
+
+func TestSupervisorNotifiesProxyHealthHook(t *testing.T) {
+	a := &App{
+		Cfg: &config.Config{
+			Egress: config.EgressConfig{
+				Mode: config.EgressProxy,
+				Proxy: config.ProxyConfig{
+					Type: "invalid-type",
+					Host: "127.0.0.1",
+					Port: 7897,
+				},
+			},
+		},
+		health:       &healthState{healthy: true},
+		directHealth: &healthState{healthy: true},
+	}
+	var results []bool
+	a.setProxyHealthHook(func(ok bool) {
+		results = append(results, ok)
+	})
+	a.probeOnce(context.Background())
+	if len(results) != 1 || results[0] {
+		t.Fatalf("expected single false health notification on dialer error, got %+v", results)
+	}
+}

@@ -38,7 +38,8 @@ type Config struct {
 // Report tells the caller what Apply changed about global state, for
 // persistence in runtime.state (issue-#5-style safe rollback).
 type Report struct {
-	WeEnabledPF bool // macOS: pf was disabled and we turned it on
+	WeEnabledPF         bool // macOS: pf was disabled and we turned it on
+	WeDisabledHWCKSumRX bool // macOS: hwcksum_rx was 1 and we disabled it for pf rdr TCP compatibility
 }
 
 // Manager installs and removes the rule set.

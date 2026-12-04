@@ -172,3 +172,30 @@ func TestHotspotStopPreservesMacDNS(t *testing.T) {
 		t.Fatal("hotspot must not change Mac DNS, even if another proxy uses loopback")
 	}
 }
+
+func TestSetProxyFailAction(t *testing.T) {
+	cfgFile := t.TempDir() + "/gateway.yaml"
+	initial := config.Default()
+	if err := config.Save(initial, cfgFile); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	a := &App{Cfg: initial, Paths: config.Paths{ConfigFile: cfgFile}}
+	if err := a.SetProxyFailAction("bogus"); err == nil {
+		t.Fatal("expected error for invalid proxy fail action")
+	}
+	for _, action := range []string{config.ProxyFailReject, "keep-proxy", config.ProxyFailDirect} {
+		if err := a.SetProxyFailAction(action); err != nil {
+			t.Fatalf("SetProxyFailAction(%q): %v", action, err)
+		}
+		if a.Cfg.ProxyFailure.Action != action {
+			t.Fatalf("action = %q, want %q", a.Cfg.ProxyFailure.Action, action)
+		}
+		loaded, err := config.LoadFrom(a.Paths.ConfigFile)
+		if err != nil {
+			t.Fatalf("LoadFrom: %v", err)
+		}
+		if loaded.ProxyFailure.Action != action {
+			t.Fatalf("persisted action = %q, want %q", loaded.ProxyFailure.Action, action)
+		}
+	}
+}

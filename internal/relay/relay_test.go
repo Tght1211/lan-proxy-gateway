@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -859,5 +860,62 @@ func TestTrackerFirstResponseTimingIsStable(t *testing.T) {
 	c.Close()
 	if got := tr.Snapshot().Recent[0].ResponseMS; got == nil || *got != *first {
 		t.Fatal("timing lost on close")
+	}
+}
+
+func TestServerGlobalProxyOutageFailsOverMatchedRuleAndRecovers(t *testing.T) {
+	echoLn := startEcho(t)
+	var proxyCalls, directCalls atomic.Int32
+	proxy := dialerFunc(func(ctx context.Context, network, _ string) (net.Conn, error) {
+		proxyCalls.Add(1)
+		var d net.Dialer
+		return d.DialContext(ctx, network, echoLn.Addr().String())
+	})
+	direct := dialerFunc(func(ctx context.Context, network, _ string) (net.Conn, error) {
+		directCalls.Add(1)
+		var d net.Dialer
+		return d.DialContext(ctx, network, echoLn.Addr().String())
+	})
+	learned := make(chan string, 2)
+	rules := []RouteRule{{Type: "domain-suffix", Value: "example.com", Action: RouteProxy}}
+	srv := fallbackTestServer(t, echoLn, proxy, direct, rules, learned)
+	srv.SetProxyFailAction("direct")
+
+	roundTrip := func() {
+		t.Helper()
+		conn, err := net.Dial("tcp", srv.Addr())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+		if _, err := conn.Write([]byte("ok")); err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]byte, 2)
+		if _, err := io.ReadFull(conn, buf); err != nil {
+			t.Fatalf("echo read: %v", err)
+		}
+	}
+
+	// Healthy proxy: matched proxy rule uses proxy.
+	roundTrip()
+	if proxyCalls.Load() != 1 || directCalls.Load() != 0 {
+		t.Fatalf("before outage proxy=%d direct=%d, want 1/0", proxyCalls.Load(), directCalls.Load())
+	}
+
+	// End-to-end health probe fails twice -> global direct failover even for matched rules.
+	srv.ReportProxyProbe(false)
+	srv.ReportProxyProbe(false)
+	roundTrip()
+	if proxyCalls.Load() != 1 || directCalls.Load() != 1 {
+		t.Fatalf("during outage proxy=%d direct=%d, want 1/1", proxyCalls.Load(), directCalls.Load())
+	}
+
+	// Recovery restores proxy routing automatically.
+	srv.ReportProxyProbe(true)
+	roundTrip()
+	if proxyCalls.Load() != 2 || directCalls.Load() != 1 {
+		t.Fatalf("after recovery proxy=%d direct=%d, want 2/1", proxyCalls.Load(), directCalls.Load())
 	}
 }

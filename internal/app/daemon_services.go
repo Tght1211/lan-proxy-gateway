@@ -267,6 +267,7 @@ func (rt *daemonRuntime) restartService(ctx context.Context, a *App, name string
 			rt.relay = newRelay
 			rt.mu.Unlock()
 			rt.applyRouting(a.Cfg)
+			rt.startEgressMonitor(ctx, a, rt.logger)
 			rt.bindFakeIP()
 			go func() {
 				if err := newRelay.ListenAndServe(ctx); err != nil && ctx.Err() == nil {

@@ -16,9 +16,10 @@ import (
 type runtimeState struct {
 	PreserveGlobals    bool   `json:"preserve_globals,omitempty"`
 	Iface              string `json:"iface,omitempty"`                 // 防火墙规则作用的 LAN 网卡
-	WeEnabledIPForward bool   `json:"we_enabled_ip_forward,omitempty"` // 我们是否真的把 ip_forward 从 0 改成 1
-	WeEnabledPF        bool   `json:"we_enabled_pf,omitempty"`         // macOS: pf 原本关着，是我们打开的
-	FirewallApplied    bool   `json:"firewall_applied,omitempty"`      // 我们是否安装过防火墙规则
+	WeEnabledIPForward  bool   `json:"we_enabled_ip_forward,omitempty"` // 我们是否真的把 ip_forward 从 0 改成 1
+	WeEnabledPF         bool   `json:"we_enabled_pf,omitempty"`         // macOS: pf 原本关着，是我们打开的
+	WeDisabledHWCKSumRX bool   `json:"we_disabled_hwcksum_rx,omitempty"` // macOS: hwcksum_rx 原本为 1，是我们关掉的
+	FirewallApplied     bool   `json:"firewall_applied,omitempty"`      // 我们是否安装过防火墙规则
 }
 
 func readRuntimeState(path string) (runtimeState, error) {

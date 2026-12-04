@@ -8,19 +8,24 @@ import (
 	"time"
 )
 
-// egressMonitor watches the upstream proxy port and records a global
-// outage flag. When down, the relay forces all default-proxy traffic
-// direct (reject rules still apply). The monitor also runs the per-host
-// proxy-recovery probe loop.
+// egressMonitor watches the upstream proxy port and end-to-end proxy health
+// probes, recording a global outage flag. When down and proxy_failure.action is
+// "direct", the relay fails over proxy-routed traffic to direct (reject rules
+// still apply). The monitor also runs the per-host proxy-recovery probe loop.
+const proxyProbeFailThreshold = 2
+
 type egressMonitor struct {
-	health    *proxyHealth
-	dialer    atomic.Pointer[dialerHolder] // Dialer for probes
-	addr      atomic.Value                 // string "host:port"
-	down      atomic.Bool
-	since     time.Time
-	actionsMu sync.Mutex
-	actions   []EgressAction
-	logger    atomic.Pointer[func(string, ...any)]
+	health     *proxyHealth
+	dialer     atomic.Pointer[dialerHolder] // Dialer for probes
+	addr       atomic.Value                 // string "host:port"
+	down       atomic.Bool
+	portDown   atomic.Bool
+	probeDown  atomic.Bool
+	probeFails int
+	since      time.Time
+	actionsMu  sync.Mutex
+	actions    []EgressAction
+	logger     atomic.Pointer[func(string, ...any)]
 }
 
 type EgressAction struct {
@@ -33,13 +38,72 @@ func newEgressMonitor(ph *proxyHealth) *egressMonitor {
 }
 
 func (m *egressMonitor) setProxy(addr string, d Dialer) {
+	prev, _ := m.addr.Load().(string)
 	m.addr.Store(addr)
 	if d != nil {
 		m.dialer.Store(&dialerHolder{dialer: d})
 	}
+	if addr == "" {
+		m.actionsMu.Lock()
+		m.portDown.Store(false)
+		m.probeDown.Store(false)
+		m.probeFails = 0
+		m.down.Store(false)
+		m.actionsMu.Unlock()
+	} else if addr != prev {
+		m.actionsMu.Lock()
+		m.probeFails = 0
+		m.actionsMu.Unlock()
+	}
 }
 
 func (m *egressMonitor) isDown() bool { return m.down.Load() }
+
+// reportProxyProbe feeds end-to-end proxy health probe outcomes into the
+// global outage circuit breaker. Consecutive failures trip probeDown so a
+// dead upstream node/subscription fails over to direct even while the local
+// proxy port stays open; a single successful probe clears probeDown.
+func (m *egressMonitor) reportProxyProbe(ok bool) {
+	m.actionsMu.Lock()
+	defer m.actionsMu.Unlock()
+	if ok {
+		m.probeFails = 0
+		m.probeDown.Store(false)
+		if m.down.Load() && !m.portDown.Load() {
+			m.down.Store(false)
+			m.recordActionLocked("上游代理健康探测已恢复，恢复代理出口")
+		}
+		return
+	}
+	m.probeFails++
+	if m.probeFails < proxyProbeFailThreshold {
+		return
+	}
+	m.probeDown.Store(true)
+	if !m.down.Load() {
+		m.since = time.Now()
+		m.down.Store(true)
+		m.recordActionLocked("上游代理健康探测连续失败，已将全部设备切换为直连")
+	}
+}
+
+func (m *egressMonitor) updatePortStatus(ok bool) {
+	m.actionsMu.Lock()
+	defer m.actionsMu.Unlock()
+	m.portDown.Store(!ok)
+	if ok {
+		if m.down.Load() && !m.probeDown.Load() {
+			m.down.Store(false)
+			m.recordActionLocked("代理端口已恢复，恢复代理出口")
+		}
+		return
+	}
+	if !m.down.Load() {
+		m.since = time.Now()
+		m.down.Store(true)
+		m.recordActionLocked("代理端口不可用，已将全部设备切换为直连")
+	}
+}
 
 func (m *egressMonitor) snapshot() EgressSnapshot {
 	var actions []EgressAction
@@ -58,6 +122,10 @@ func (m *egressMonitor) snapshot() EgressSnapshot {
 func (m *egressMonitor) recordAction(text string) {
 	m.actionsMu.Lock()
 	defer m.actionsMu.Unlock()
+	m.recordActionLocked(text)
+}
+
+func (m *egressMonitor) recordActionLocked(text string) {
 	const max = 20
 	m.actions = append(m.actions, EgressAction{At: time.Now(), Text: text})
 	if len(m.actions) > max {
@@ -105,16 +173,7 @@ func (m *egressMonitor) runLoopWithIntervals(ctx context.Context, probeHosts fun
 			if ctx.Err() != nil {
 				return
 			}
-			if ok && m.down.Load() {
-				m.down.Store(false)
-				m.recordAction("代理端口已恢复，恢复代理出口")
-			} else if !ok && !m.down.Load() {
-				m.actionsMu.Lock()
-				m.since = time.Now()
-				m.actionsMu.Unlock()
-				m.down.Store(true)
-				m.recordAction("代理端口不可用，已将全部设备切换为直连")
-			}
+			m.updatePortStatus(ok)
 		}
 	}
 }

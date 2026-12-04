@@ -133,6 +133,17 @@ func (s *Server) SetProxyFailAction(action string) {
 	s.proxyFailAction.Store(action)
 }
 
+func (s *Server) proxyFailoverAllowed() bool {
+	action, _ := s.proxyFailAction.Load().(string)
+	return action == "" || action == "direct"
+}
+
+// ReportProxyProbe updates the global outage monitor with the latest
+// end-to-end upstream proxy health probe result.
+func (s *Server) ReportProxyProbe(ok bool) {
+	s.monitor.reportProxyProbe(ok)
+}
+
 // SetDialer swaps the egress dialer live (direct ↔ proxy switch).
 // Existing connections are unaffected.
 func (s *Server) SetDialer(d Dialer, viaProxy bool) {
@@ -338,8 +349,20 @@ func (s *Server) handle(client *net.TCPConn) {
 		return
 	}
 
+	// Global proxy outage failover: when health monitoring marks the upstream
+	// proxy down and proxy_failure.action allows direct failover, route all
+	// non-rejected proxy traffic directly (including matched/learned rules)
+	// and skip dead-proxy retries until health recovers.
+	proxyOutageDirect := s.monitor.isDown() && s.proxyFailoverAllowed() && policy != nil && policy.direct != nil
+	if proxyOutageDirect && viaProxy {
+		dialer = policy.direct
+		fallbackDialer = nil
+		viaProxy = false
+		s.logger.Debug("上游代理健康异常，全局切换直连", "src", client.RemoteAddr(), "target", host)
+	}
+
 	// Unknown destinations in permissive proxy mode start directly.
-	directFirst := s.preferDirect(viaProxy, matchedRule, policy)
+	directFirst := !proxyOutageDirect && s.preferDirect(viaProxy, matchedRule, policy)
 	if directFirst {
 		dialer, fallbackDialer, viaProxy = policy.direct, policy.proxy, false
 	}

@@ -10,9 +10,10 @@ import (
 )
 
 const (
-	pfAnchorName    = "com.apple/lan-proxy-gateway"
-	pfHotspotAnchor = "com.apple/000.lan-proxy-gateway"
-	pfAnchorFile    = "/etc/pf.anchors/lan-proxy-gateway"
+	pfAnchorName     = "com.apple/lan-proxy-gateway"
+	pfHotspotAnchor  = "com.apple/000.lan-proxy-gateway"
+	pfAnchorFile     = "/etc/pf.anchors/lan-proxy-gateway"
+	hwcksumRXSysctl  = "net.link.generic.system.hwcksum_rx"
 )
 
 type darwinManager struct {
@@ -20,6 +21,7 @@ type darwinManager struct {
 	run    func(args ...string) error
 	output func(args ...string) (string, error)
 	write  func(path string, data []byte) error
+	sysctl func(args ...string) (string, error)
 }
 
 func newPlatformManager() Manager {
@@ -37,6 +39,10 @@ func newPlatformManager() Manager {
 		},
 		write: func(path string, data []byte) error {
 			return os.WriteFile(path, data, 0o600)
+		},
+		sysctl: func(args ...string) (string, error) {
+			out, err := exec.Command("sysctl", args...).CombinedOutput()
+			return string(out), err
 		},
 	}
 }
@@ -89,6 +95,18 @@ func (m *darwinManager) Apply(c Config) (Report, error) {
 		}
 		rep.WeEnabledPF = true
 	}
+	// On Apple Silicon Wi-Fi/NICs with PARTIAL_CSUM hardware RX checksum
+	// offloading, XNU's TCP stack discards PF-redirected inbound SYN packets
+	// with bad checksums (leaving states stuck in CLOSED:SYN_SENT). Disable
+	// hwcksum_rx while transparent TCP redirection is active, and restore it
+	// on Disable if we changed it.
+	if c.TCPRedirect && m.sysctl != nil {
+		if val, err := m.sysctl("-n", hwcksumRXSysctl); err == nil && strings.TrimSpace(val) == "1" {
+			if _, err := m.sysctl("-w", hwcksumRXSysctl+"=0"); err == nil {
+				rep.WeDisabledHWCKSumRX = true
+			}
+		}
+	}
 	return rep, nil
 }
 
@@ -122,6 +140,16 @@ func DisablePF() error {
 	out, err := exec.Command("pfctl", "-d").CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("pfctl -d: %v: %s", err, out)
+	}
+	return nil
+}
+
+// RestoreHWCKSumRX re-enables hardware RX checksum offloading — only call when
+// Report.WeDisabledHWCKSumRX was recorded.
+func RestoreHWCKSumRX() error {
+	out, err := exec.Command("sysctl", "-w", hwcksumRXSysctl+"=1").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("sysctl -w %s=1: %v: %s", hwcksumRXSysctl, err, out)
 	}
 	return nil
 }

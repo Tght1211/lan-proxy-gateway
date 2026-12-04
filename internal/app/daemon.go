@@ -151,6 +151,11 @@ func (a *App) Run(ctx context.Context) error {
 		"redir_port", a.Cfg.Runtime.RedirPort,
 		"dns_port", a.Cfg.DNS.Port)
 
+	a.setProxyHealthHook(func(ok bool) {
+		if relaySrv, _, _ := rt.services(); relaySrv != nil {
+			relaySrv.ReportProxyProbe(ok)
+		}
+	})
 	a.StartSupervisor(ctx)
 
 	// Monitor sub-service crashes; allow limited restarts before giving up.

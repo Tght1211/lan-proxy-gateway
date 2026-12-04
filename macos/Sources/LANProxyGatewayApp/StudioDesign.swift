@@ -6,13 +6,35 @@ struct StudioButtonStyle: ButtonStyle {
     var primary = false
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.system(size: 12, weight: primary ? .semibold : .regular))
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        configuration.label
+            .font(.system(size: 12, weight: primary ? .semibold : .medium))
             .foregroundStyle(primary ? Theme.canvas : Theme.text)
-            .padding(.horizontal, 12).padding(.vertical, 8)
-            .background(primary ? Theme.cyan : Theme.panelRaised)
-            .overlay(RoundedRectangle(cornerRadius: 7).stroke(primary ? .clear : Theme.border, lineWidth: 0.8))
-            .clipShape(RoundedRectangle(cornerRadius: 7))
-            .opacity(!enabled ? 0.4 : configuration.isPressed ? 0.7 : 1)
+            .padding(.horizontal, 13)
+            .padding(.vertical, 7.5)
+            .background(
+                Group {
+                    if primary {
+                        LinearGradient(
+                            colors: [Theme.cyan, Theme.cyan.opacity(0.84)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    } else {
+                        Theme.panelRaised
+                    }
+                }
+            )
+            .overlay(
+                shape.stroke(
+                    primary ? Color.white.opacity(0.22) : Theme.border.opacity(0.9),
+                    lineWidth: 0.9
+                )
+            )
+            .clipShape(shape)
+            .shadow(color: primary ? Theme.cyan.opacity(0.22) : Color.black.opacity(0.12), radius: primary ? 6 : 2, y: 1)
+            .opacity(!enabled ? 0.42 : configuration.isPressed ? 0.76 : 1)
+            .scaleEffect(configuration.isPressed ? 0.98 : 1)
     }
 }
 
@@ -22,21 +44,41 @@ struct StudioTabs: View {
     let items: [(String, String, String)]
     var compact = false
     var body: some View {
+        let containerShape = RoundedRectangle(cornerRadius: compact ? 9 : 12, style: .continuous)
         HStack(spacing: 4) {
             ForEach(items, id: \.0) { item in
+                let isSelected = selection == item.0
+                let tabShape = RoundedRectangle(cornerRadius: compact ? 7 : 9, style: .continuous)
                 Button { selection = item.0 } label: {
-                    HStack(spacing: 8) {
-                        if !item.2.isEmpty { StudioIcon(item.2).frame(width: compact ? 15 : 17, height: compact ? 15 : 17) }
-                        Text(item.1).font(.system(size: compact ? 12 : 13, weight: selection == item.0 ? .medium : .regular))
-                    }.foregroundStyle(selection == item.0 ? Theme.text : Theme.muted)
-                        .padding(.horizontal, compact ? 12 : 16).padding(.vertical, compact ? 7 : 12)
-                        .background(selection == item.0 ? Theme.panelRaised : .clear)
-                        .clipShape(RoundedRectangle(cornerRadius: compact ? 6 : 8))
-                        .contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityLabel(item.1).accessibilityAddTraits(selection == item.0 ? [.isSelected] : [])
+                    HStack(spacing: 7) {
+                        if !item.2.isEmpty {
+                            StudioIcon(item.2)
+                                .frame(width: compact ? 14 : 15, height: compact ? 14 : 15)
+                                .foregroundStyle(isSelected ? Theme.cyan : Theme.muted)
+                        }
+                        Text(item.1)
+                            .font(.system(size: compact ? 12 : 12.5, weight: isSelected ? .semibold : .medium))
+                    }
+                    .foregroundStyle(isSelected ? Theme.text : Theme.muted)
+                    .padding(.horizontal, compact ? 11 : 14)
+                    .padding(.vertical, compact ? 6 : 9)
+                    .background(isSelected ? Theme.panelRaised : .clear)
+                    .overlay(
+                        tabShape.stroke(isSelected ? Theme.border.opacity(0.9) : .clear, lineWidth: 0.8)
+                    )
+                    .clipShape(tabShape)
+                    .shadow(color: isSelected ? Color.black.opacity(Theme.palette.isDark ? 0.25 : 0.06) : .clear, radius: 4, y: 1)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(item.1)
+                .accessibilityAddTraits(isSelected ? [.isSelected] : [])
             }
-        }.padding(compact ? 3 : 5).background(Theme.panel)
-            .clipShape(RoundedRectangle(cornerRadius: compact ? 8 : 12))
+        }
+        .padding(compact ? 3 : 4)
+        .background(Theme.panel)
+        .overlay(containerShape.stroke(Theme.border.opacity(0.85), lineWidth: 0.8))
+        .clipShape(containerShape)
     }
 }
 

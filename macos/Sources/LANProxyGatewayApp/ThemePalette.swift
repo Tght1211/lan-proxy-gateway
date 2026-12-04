@@ -155,24 +155,38 @@ struct ThemePalette: Identifiable {
 
     static let light = ThemePalette(
         id: "light", name: "经典浅色", isDark: false,
-        canvas: Color(hex: 0xf0f2f5), sidebar: Color.white,
-        panel: Color.white, panelRaised: Color(hex: 0xf9fafc),
-        border: Color(hex: 0xdce3e9), cyan: Color(hex: 0x087d72),
-        coral: Color(hex: 0xbc495b), lime: Color(hex: 0x388c49),
-        yellow: Color(hex: 0xa76b15), muted: Color(hex: 0x667483),
-        radius: 14, radiusSmall: 8, borderWidth: 0,
-        shadowOpacity: 0, shadowRadius: 0, fontDesign: .default, canvasGradient: []
+        canvas: Color(hex: 0xedf1f6), sidebar: Color(hex: 0xf7f9fc),
+        panel: Color.white, panelRaised: Color(hex: 0xf3f6fa),
+        border: Color(hex: 0xd5dee8), cyan: Color(hex: 0x0b877d),
+        coral: Color(hex: 0xc94257), lime: Color(hex: 0x2b8a47),
+        yellow: Color(hex: 0xb8720e), muted: Color(hex: 0x627080),
+        radius: 14, radiusSmall: 9, borderWidth: 0.9,
+        shadowOpacity: 0.06, shadowRadius: 10, fontDesign: .default,
+        canvasGradient: [Color(hex: 0xeaf0f7), Color(hex: 0xf3f6fa)]
     )
 
     static let graphite = ThemePalette(
         id: "graphite", name: "石墨深色", isDark: true,
-        canvas: Color(hex: 0x15191e), sidebar: Color(hex: 0x20262d),
-        panel: Color(hex: 0x20262d), panelRaised: Color(hex: 0x262e37),
-        border: Color(hex: 0x38444f), cyan: Color(hex: 0x55ceba),
-        coral: Color(hex: 0xef7e91), lime: Color(hex: 0x8cc66b),
-        yellow: Color(hex: 0xefb952), muted: Color(hex: 0x9aa9b8),
-        radius: 14, radiusSmall: 8, borderWidth: 0,
-        shadowOpacity: 0, shadowRadius: 0, fontDesign: .default, canvasGradient: []
+        canvas: Color(hex: 0x0e1217), sidebar: Color(hex: 0x131820),
+        panel: Color(hex: 0x181f29), panelRaised: Color(hex: 0x212b38),
+        border: Color(hex: 0x2c3847), cyan: Color(hex: 0x3ed8c2),
+        coral: Color(hex: 0xf36c82), lime: Color(hex: 0x63d884),
+        yellow: Color(hex: 0xf4b946), muted: Color(hex: 0x8f9fb2),
+        radius: 14, radiusSmall: 9, borderWidth: 1.0,
+        shadowOpacity: 0.28, shadowRadius: 12, fontDesign: .default,
+        canvasGradient: [Color(hex: 0x0d1117), Color(hex: 0x131a24)]
+    )
+
+    static let midnight = ThemePalette(
+        id: "midnight", name: "深海极光", isDark: true,
+        canvas: Color(hex: 0x0b1020), sidebar: Color(hex: 0x10172b),
+        panel: Color(hex: 0x151e35), panelRaised: Color(hex: 0x1d2947),
+        border: Color(hex: 0x2b3b61), cyan: Color(hex: 0x38bdf8),
+        coral: Color(hex: 0xfb7185), lime: Color(hex: 0x4ade80),
+        yellow: Color(hex: 0xfbbf24), muted: Color(hex: 0x94a3c4),
+        radius: 15, radiusSmall: 9, borderWidth: 1.0,
+        shadowOpacity: 0.34, shadowRadius: 14, fontDesign: .rounded,
+        canvasGradient: [Color(hex: 0x0a0f1f), Color(hex: 0x121c36)]
     )
 
     static let ocean = ThemePalette(
@@ -224,21 +238,21 @@ struct ThemePalette: Identifiable {
         canvasGradient: []
     )
 
-    static let builtIn: [ThemePalette] = [.light, .graphite, .ocean, .cream]
+    static let builtIn: [ThemePalette] = [.graphite, .midnight, .light, .ocean, .cream]
 
     static var all: [ThemePalette] {
         builtIn + CustomThemeStore.loadAll()
     }
 
     static func named(_ id: String) -> ThemePalette {
-        all.first { $0.id == id } ?? .cream
+        all.first { $0.id == id } ?? .graphite
     }
 }
 
 enum Theme {
-    static var palette = ThemePalette.cream
+    static var palette = ThemePalette.graphite
     static var text: Color { palette.isDark ? Color(hex: 0xecf1f6) : Color(hex: 0x202a36) }
-    static var soft: Color { palette.isDark ? Color(hex: 0x263d3c) : Color(hex: 0xe3f3ee) }
+    static var soft: Color { palette.cyan.opacity(palette.isDark ? 0.18 : 0.12) }
     static var canvas: Color { palette.canvas }
     static var sidebar: Color { palette.sidebar }
     static var panel: Color { palette.panel }

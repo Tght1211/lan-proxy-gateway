@@ -11,3 +11,6 @@ func (unsupportedManager) Remove() error                { return nil }
 
 // DisablePF is a no-op here (pf only exists on macOS).
 func DisablePF() error { return nil }
+
+// RestoreHWCKSumRX is a no-op here.
+func RestoreHWCKSumRX() error { return nil }

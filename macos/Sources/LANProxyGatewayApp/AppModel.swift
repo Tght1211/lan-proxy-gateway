@@ -108,6 +108,31 @@ final class AppModel: ObservableObject {
     var activeDeviceCount: Int {
         visibleDevices.filter { !isDeviceInactive($0) }.count
     }
+    var proxyFailAction: String {
+        let raw = status?.proxyFailAction?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return raw.isEmpty ? "direct" : raw
+    }
+    var isProxyDown: Bool {
+        stats?.egressHealth?.proxyDown == true
+    }
+    var pendingLearningCount: Int {
+        guard let fb = stats?.fallback else { return 0 }
+        let ignored = Set(fb.ignored)
+        return fb.candidates.filter { $0.count >= fb.threshold && !ignored.contains($0.host) }.count
+    }
+    var crashedComponents: [ComponentHealth] {
+        (stats?.components ?? []).filter { !$0.running || $0.crashes > 0 }
+    }
+    var isProxyHealthy: Bool? {
+        guard isRunning else { return nil }
+        if isProxyDown { return false }
+        if let explicit = stats?.health(for: "proxy") { return explicit.healthy }
+        return stats?.health.healthy
+    }
+    var isDirectHealthy: Bool? {
+        guard isRunning else { return nil }
+        return stats?.health(for: "direct")?.healthy
+    }
 
     func refresh(silent: Bool = false) async {
         guard !isRefreshing else { return }
@@ -265,8 +290,96 @@ final class AppModel: ObservableObject {
         perform("已切换为直连出口") { try await self.client.setDirect() }
     }
 
+    func setProxyFailAction(_ action: String) async {
+        let label: String
+        switch action {
+        case "reject": label = "故障时拒绝连接（防直连泄漏）"
+        case "keep-proxy": label = "保持代理（不自动回退）"
+        default: label = "故障时自动切换直连"
+        }
+        _ = await performAsync("代理兜底策略已设为：\(label)") {
+            try await self.client.setProxyFailAction(action)
+        }
+    }
+
     func learningAction(_ action: String, host: String) async {
         _ = await performAsync("学习设置或记录已更新") { try await self.client.learningAction(action, host: host) }
+    }
+
+    func batchLearningAction(_ action: String, hosts: [String]) async {
+        let unique = Array(NSOrderedSet(array: hosts).compactMap { $0 as? String })
+        guard !unique.isEmpty, !isBusy else { return }
+        isBusy = true
+        notice = nil
+        errorMessage = nil
+        defer { isBusy = false }
+        var succeeded = 0
+        var lastError: String?
+        for host in unique {
+            do {
+                _ = try await client.learningAction(action, host: host)
+                succeeded += 1
+            } catch {
+                lastError = error.localizedDescription
+            }
+        }
+        if succeeded > 0 {
+            let verb = action == "accept" ? "已采纳" : "已撤销"
+            showNotice("\(verb) \(succeeded) 条学习记录")
+        }
+        if let lastError, succeeded < unique.count {
+            errorMessage = "部分处理失败（成功 \(succeeded)/\(unique.count)）：\(lastError)"
+        }
+        await refresh(silent: true)
+    }
+
+    func copyToClipboard(_ value: String, label: String? = nil) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(value, forType: .string)
+        if let label, !label.isEmpty {
+            showNotice("已复制\(label)")
+        } else {
+            showNotice("已复制到剪贴板")
+        }
+    }
+
+    func buildDiagnosticReport() -> String {
+        var lines: [String] = []
+        lines.append("=== LAN Proxy Gateway 诊断报告 ===")
+        lines.append("运行状态: \(isRunning ? "运行中" : "已停止") | 已初始化: \(isConfigured ? "是" : "否")")
+        if let st = status {
+            let mode = st.accessMode == "hotspot" ? "Wi-Fi 热点" : "局域网旁路由"
+            lines.append("接入模式: \(mode) | 网卡: \(st.gateway.interface) | 网关 IP: \(st.gateway.localIP) | 上级路由: \(st.gateway.router)")
+            lines.append("IP 转发: \(st.gateway.ipForward ? "开启" : "关闭") | 出口模式: \(st.egress) | 上游代理: \(st.proxy ?? "无")")
+            lines.append("代理故障策略: \(proxyFailAction) | QUIC 拦截: \(st.quicBlock ? "开" : "关")")
+            lines.append("DNS: \(st.dns.enabled ? "开" : "关") (端口 \(st.dns.port), Fake-IP: \(st.dns.fakeIP ? "开" : "关"), 劫持: \(st.dns.hijack ? "开" : "关"))")
+            if let hp = st.httpProxy {
+                lines.append("局域网 HTTP/PAC: \(hp.enabled ? "开" : "关") (端口 \(hp.port), 认证: \(hp.auth))")
+            }
+            lines.append("分流规则数: \(st.routing?.count ?? 0)")
+        }
+        if let rt = stats {
+            lines.append("运行时长: \(rt.uptimeSec)s | 活跃设备: \(activeDeviceCount) | 近期连接: \(rt.relay.recent.count)")
+            if let ph = rt.health(for: "proxy") {
+                lines.append(String(format: "代理健康: %@ (延迟 %.1fms, 可用率 %.1f%%, 连续失败 %d)", ph.healthy ? "正常" : "异常", ph.latencyMS, ph.availability, ph.failCount))
+            }
+            if let dh = rt.health(for: "direct") {
+                lines.append(String(format: "直连健康: %@ (延迟 %.1fms, 可用率 %.1f%%)", dh.healthy ? "正常" : "异常", dh.latencyMS, dh.availability))
+            }
+            if let eh = rt.egressHealth {
+                lines.append("全局代理熔断: \(eh.proxyDown ? "已触发直连兜底" : "正常")")
+                if !eh.actions.isEmpty {
+                    lines.append("最近熔断日志: " + eh.actions.suffix(3).map(\.text).joined(separator: " ; "))
+                }
+            }
+            if let comps = rt.components, !comps.isEmpty {
+                lines.append("子组件状态: " + comps.map { "\($0.name)=\($0.running ? "OK" : "DOWN")(crash:\($0.crashes))" }.joined(separator: ", "))
+            }
+        }
+        if let nat = natDiag {
+            lines.append("NAT 诊断: \(nat.natType) (公网 IP: \(nat.externalIP.isEmpty ? "未知" : nat.externalIP), UPnP: \(nat.upnp.available ? "可用" : "未检测到"), 双重 NAT: \(nat.doubleNAT ? "是" : "否"))")
+        }
+        return lines.joined(separator: "\n")
     }
 
     @discardableResult

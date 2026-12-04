@@ -47,12 +47,28 @@ struct NetworkExitsView: View {
             }
     }
     private var proxyCard: some View {
-        Panel {
-            VStack(alignment: .leading, spacing: 12) {
-                heading("代理出口", icon: "cloud", tint: Theme.cyan,
-                        status: proxyConfigured ? condition("proxy").title : "未配置",
-                        statusTint: proxyConfigured ? statusColor(condition("proxy")) : Theme.muted)
-                description(model.status?.proxy ?? model.stats?.proxy ?? "配置代理源后查看此出口的流量与探测")
+        let proxyDown = model.isProxyDown
+        let statusText = !proxyConfigured ? "未配置" : (proxyDown ? (model.proxyFailAction == "direct" ? "熔断 · 已切直连" : "代理熔断") : condition("proxy").title)
+        let statusTint = !proxyConfigured ? Theme.muted : (proxyDown ? Theme.coral : statusColor(condition("proxy")))
+        let identity = model.stats?.health(for: "proxy")?.egressIdentity
+        return Panel(accent: proxyDown ? Theme.coral : Theme.cyan) {
+            VStack(alignment: .leading, spacing: 11) {
+                heading("代理出口", icon: "cloud", tint: proxyDown ? Theme.coral : Theme.cyan,
+                        status: statusText,
+                        statusTint: statusTint)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(model.status?.proxy ?? model.stats?.proxy ?? "配置代理源后查看此出口的流量与探测")
+                        .font(.system(size: 11, design: .monospaced)).foregroundStyle(Theme.muted).lineLimit(1)
+                        .textSelection(.enabled)
+                    if let identity {
+                        let place = [identity.countryCode, identity.city, identity.isp].compactMap { $0?.nonEmpty }.joined(separator: " · ")
+                        Text("\(identity.ip)\(place.isEmpty ? "" : " · \(place)")")
+                            .font(.system(size: 10)).foregroundStyle(Theme.cyan).lineLimit(1)
+                    } else {
+                        Text("故障兜底：\(model.proxyFailAction == "reject" ? "拒绝防泄漏" : model.proxyFailAction == "keep-proxy" ? "保持代理" : "自动切换直连")")
+                            .font(.system(size: 10)).foregroundStyle(Theme.muted).lineLimit(1)
+                    }
+                }.frame(height: 32, alignment: .topLeading)
                 HStack {
                     metric("今日流量", value: total("proxy"))
                     Spacer()
@@ -72,14 +88,16 @@ struct NetworkExitsView: View {
                         }
                     }.disabled(testing || model.isBusy || !proxyConfigured)
                 }
-                Text(testResult ?? "").font(.caption2).foregroundStyle(Theme.muted)
-                    .lineLimit(1).frame(height: 12).help(testResult ?? "")
-            }.frame(height: 214, alignment: .topLeading)
+                if let testResult, !testResult.isEmpty {
+                    Text(testResult).font(.caption2).foregroundStyle(Theme.muted)
+                        .lineLimit(1).help(testResult)
+                }
+            }.frame(minHeight: 224, alignment: .topLeading)
         }
     }
     private var directCard: some View {
-        Panel {
-            VStack(alignment: .leading, spacing: 12) {
+        Panel(accent: Theme.lime) {
+            VStack(alignment: .leading, spacing: 11) {
                 heading("本机直连", icon: "globe", tint: Theme.lime, status: condition("direct").title,
                         statusTint: statusColor(condition("direct")))
                 description("使用 Mac 当前网络 · DIRECT")
@@ -95,12 +113,12 @@ struct NetworkExitsView: View {
                     Spacer()
                     Button("流量明细 ↗") { sheet = .direct }
                 }
-            }.frame(height: 214, alignment: .topLeading)
+            }.frame(minHeight: 224, alignment: .topLeading)
         }
     }
     private var rejectionCard: some View {
-        Panel {
-            VStack(alignment: .leading, spacing: 12) {
+        Panel(accent: Theme.coral) {
+            VStack(alignment: .leading, spacing: 11) {
                 heading("拒绝规则", icon: "ban", tint: Theme.coral, status: "本机终止")
                 description("命中拒绝规则的请求不会转发到目标")
                 HStack {
@@ -116,7 +134,7 @@ struct NetworkExitsView: View {
                     Spacer()
                     Button("规则与记录 ↗") { sheet = .reject }
                 }
-            }.frame(height: 214, alignment: .topLeading)
+            }.frame(minHeight: 224, alignment: .topLeading)
         }
     }
     private func condition(_ exit: String) -> NetworkExitCondition {
@@ -139,8 +157,12 @@ struct NetworkExitsView: View {
         }
     }
     private func heading(_ title: String, icon: String, tint: Color, status: String, statusTint: Color? = nil) -> some View {
-        HStack(spacing: 8) {
-            StudioIcon(icon).frame(width: 20, height: 20).foregroundStyle(tint)
+        HStack(spacing: 10) {
+            ZStack {
+                Circle().fill(tint.opacity(0.14))
+                StudioIcon(icon).frame(width: 17, height: 17).foregroundStyle(tint)
+            }
+            .frame(width: 30, height: 30)
             Text(title).font(.system(size: 15, weight: .semibold))
             Spacer(minLength: 4)
             StudioTag(text: status, tint: statusTint ?? tint)
@@ -151,11 +173,16 @@ struct NetworkExitsView: View {
             .textSelection(.enabled).frame(height: 30, alignment: .topLeading).help(text)
     }
     private func metric(_ title: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 4) {
             Text(title).font(.system(size: 10)).foregroundStyle(Theme.muted)
-            Text(value).font(.system(size: 19, weight: .semibold)).monospacedDigit()
+            Text(value).font(.system(size: 18, weight: .bold, design: .rounded)).monospacedDigit()
                 .lineLimit(1).minimumScaleFactor(0.7)
         }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.panelRaised.opacity(0.65))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
     private func probeStrip(for exit: String) -> some View {
         let now = Date()

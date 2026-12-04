@@ -11,19 +11,38 @@ struct ConnectionsView: View {
     @State private var deviceFilter = "全部设备"
     @State private var routeFilter = "全部出口"
     @State private var unresolvedOnly = false
+    @State private var paused = false
+    @State private var frozenRecords: [ConnectionInfo] = []
     @State private var projection = ConnectionListProjection(records: [])
 
     private var filter: ConnectionListFilter {
         ConnectionListFilter(search: search, outcome: outcomeFilter, device: deviceFilter,
                              route: routeFilter, unresolvedOnly: unresolvedOnly)
     }
-    private func refreshProjection(_ stats: RuntimeStats?) {
+    private func refreshProjection(_ stats: RuntimeStats?, force: Bool = false) {
         guard isActive else { return }
-        let records = (stats?.relay.active ?? []) + (stats?.relay.recent ?? [])
+        let records: [ConnectionInfo]
+        if paused {
+            guard force else { return }
+            records = frozenRecords
+        } else {
+            records = (stats?.relay.active ?? []) + (stats?.relay.recent ?? [])
+        }
         let labels = Dictionary(uniqueKeysWithValues: Set(records.map(\.srcIP)).map {
             ($0, model.effectiveDeviceLabel(for: $0))
         })
         projection = ConnectionListProjection(records: records, filter: filter, labels: labels)
+    }
+    private func togglePause() {
+        if paused {
+            paused = false
+            frozenRecords = []
+            refreshProjection(model.stats, force: true)
+        } else {
+            frozenRecords = (model.stats?.relay.active ?? []) + (model.stats?.relay.recent ?? [])
+            paused = true
+            refreshProjection(model.stats, force: true)
+        }
     }
 
     var body: some View {
@@ -39,14 +58,30 @@ struct ConnectionsView: View {
                 Image(systemName: "info.circle").foregroundStyle(Theme.muted)
                     .help("设备直接连接 IP，或 DNS 映射不可用时无法还原域名。仍会记录目标 IP、端口、流量、时间和出口；HTTPS 加密下无法识别具体操作内容。")
                 Spacer(minLength: 8)
-                Text("\(projection.connections.count) 条记录").font(.caption).foregroundStyle(Theme.muted)
+                Button { togglePause() } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: paused ? "play.fill" : "pause.fill")
+                            .font(.system(size: 10))
+                        Text(paused ? "已暂停 · 点击恢复" : "暂停刷新")
+                            .font(.system(size: 11.5, weight: .medium))
+                    }
+                    .foregroundStyle(paused ? Theme.yellow : Theme.muted)
+                    .padding(.horizontal, 10)
+                    .frame(height: 26)
+                    .background(paused ? Theme.yellow.opacity(0.14) : Theme.panelRaised)
+                    .overlay(RoundedRectangle(cornerRadius: Theme.radiusSmall).stroke(paused ? Theme.yellow.opacity(0.45) : Theme.border, lineWidth: Theme.borderWidth))
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSmall))
+                }
+                .buttonStyle(.plain)
+                .help(paused ? "恢复每 3 秒自动更新连接列表" : "冻结当前列表便于排查与点击操作")
+                Text("\(projection.connections.count) 条记录").font(.caption).foregroundStyle(Theme.muted).monospacedDigit()
             }
             .padding(.horizontal, 16).frame(height: 44).background(Theme.panel)
             Divider().overlay(Theme.border)
 
             VStack(spacing: 12) {
                 HStack(spacing: 8) {
-                    ScrollView(.horizontal, showsIndicators: true) {
+                    ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             OutcomeChip(label: "全部", count: projection.total, color: Theme.muted,
                                         selected: outcomeFilter == "全部") { outcomeFilter = "全部" }
@@ -78,6 +113,11 @@ struct ConnectionsView: View {
                 }
 
                 Table(projection.connections) {
+                    TableColumn("时间") { item in
+                        Text(item.startedAt.formatted(date: .omitted, time: .standard))
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(Theme.muted)
+                    }.width(66)
                     TableColumn("设备") { item in
                         VStack(alignment: .leading, spacing: 1) {
                             if let label = model.effectiveDeviceLabel(for: item.srcIP).nonEmpty {
@@ -90,9 +130,9 @@ struct ConnectionsView: View {
                             }
                             Text(item.srcIP).font(.system(size: 10, design: .monospaced)).foregroundStyle(Theme.muted)
                         }
-                    }.width(min: 110, ideal: 140)
-                    TableColumn("接入方式") { Text($0.ingressTitle).font(.caption) }.width(min: 70, ideal: 85)
-                    TableColumn("识别服务") { Text($0.service).fontWeight(.medium) }.width(min: 90, ideal: 120)
+                    }.width(min: 105, ideal: 130)
+                    TableColumn("接入方式") { Text($0.ingressTitle).font(.caption) }.width(min: 66, ideal: 78)
+                    TableColumn("识别服务") { Text($0.service).fontWeight(.medium) }.width(min: 85, ideal: 110)
                     TableColumn("目标域名 / 地址") { item in
                         HStack(spacing: 4) {
                             if item.isUDP {
@@ -108,35 +148,57 @@ struct ConnectionsView: View {
                                 .help("\(item.isUDP ? "UDP " : "")\(item.dstHost):\(item.dstPort)")
                         }
                         .contextMenu { routingActions(for: item) }
-                    }.width(min: 220, ideal: 320)
+                    }.width(min: 200, ideal: 290)
                     TableColumn("出口") { item in
+                        let badgeText = (item.fallback && !item.rejected)
+                            ? (item.viaProxy ? "回退代理" : "回退直连")
+                            : (item.rejected ? "REJECT" : (item.viaProxy ? "PROXY" : "DIRECT"))
+                        let badgeTint = item.rejected ? Theme.coral : (item.fallback ? Theme.yellow : (item.viaProxy ? Theme.cyan : Theme.lime))
                         Menu {
                             routingActions(for: item)
                         } label: {
-                            if item.fallback && !item.rejected {
-                                Text(item.viaProxy ? "回退代理" : "回退直连")
-                                    .foregroundStyle(Theme.yellow)
-                            } else {
-                                Text(item.rejected ? "REJECT" : (item.viaProxy ? "PROXY" : "DIRECT"))
-                                    .foregroundStyle(item.rejected ? Theme.coral : (item.viaProxy ? Theme.cyan : Theme.yellow))
-                            }
+                            Text(badgeText)
+                                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(badgeTint)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2.5)
+                                .background(badgeTint.opacity(0.14))
+                                .overlay(RoundedRectangle(cornerRadius: 5).stroke(badgeTint.opacity(0.32), lineWidth: 0.7))
+                                .clipShape(RoundedRectangle(cornerRadius: 5))
                         }
                         .menuStyle(.borderlessButton)
-                        .tint(item.rejected ? Theme.coral : (item.fallback || !item.viaProxy ? Theme.yellow : Theme.cyan))
+                        .tint(badgeTint)
                         .fixedSize()
                         .disabled(model.isBusy || ConnectionRoutingShortcut(host: item.dstHost) == nil)
                         .help(routingHelp(for: item))
-                    }.width(72)
+                    }.width(82)
+                    TableColumn("首响应") { item in
+                        if let ms = item.responseMS, ms > 0 {
+                            Text("\(ms) ms")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(ms < 200 ? Theme.lime : (ms < 800 ? Theme.cyan : Theme.yellow))
+                        } else {
+                            Text("--")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(Theme.muted)
+                        }
+                    }.width(64)
                     TableColumn("结果") { item in
                         HStack(spacing: 6) {
                             Circle().fill(outcomeColor(item.outcome)).frame(width: 6, height: 6)
-                            Text(item.outcome.label)
-                                .foregroundStyle(outcomeColor(item.outcome))
-                                .lineLimit(1)
+                            if case .failed(let reason) = item.outcome {
+                                Text("失败 · \(reason)")
+                                    .foregroundStyle(outcomeColor(item.outcome))
+                                    .lineLimit(1)
+                            } else {
+                                Text(item.outcome.label)
+                                    .foregroundStyle(outcomeColor(item.outcome))
+                                    .lineLimit(1)
+                            }
                         }
                         .help(outcomeHelp(item.outcome))
-                    }.width(min: 80, ideal: 110)
-                    TableColumn("流量") { Text(bytes($0.up + $0.down)) }.width(76)
+                    }.width(min: 86, ideal: 135)
+                    TableColumn("流量") { Text(bytes($0.up + $0.down)).monospacedDigit() }.width(74)
                 }
                 .scrollContentBackground(.hidden)
                 .background(Theme.panel)
@@ -147,18 +209,34 @@ struct ConnectionsView: View {
             .padding(16)
         }
         .background(Theme.canvasBackground)
-        .onAppear { refreshProjection(model.stats) }
+        .onAppear { refreshProjection(model.stats, force: true) }
         .onReceive(model.$stats.dropFirst()) { refreshProjection($0) }
-        .onChange(of: filter) { _ in refreshProjection(model.stats) }
-        .onChange(of: model.deviceLabels) { _ in refreshProjection(model.stats) }
-        .onChange(of: model.autoDeviceLabels) { _ in refreshProjection(model.stats) }
+        .onChange(of: filter) { _ in refreshProjection(model.stats, force: true) }
+        .onChange(of: model.deviceLabels) { _ in refreshProjection(model.stats, force: true) }
+        .onChange(of: model.autoDeviceLabels) { _ in refreshProjection(model.stats, force: true) }
         .onChange(of: isActive) { active in
-            if active { refreshProjection(model.stats) }
+            if active { refreshProjection(model.stats, force: true) }
         }
     }
 
     @ViewBuilder
     private func routingActions(for connection: ConnectionInfo) -> some View {
+        let hostClean = connection.dstHost.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        Button {
+            model.copyToClipboard(hostClean, label: "目标域名")
+        } label: {
+            Label("复制目标域名", systemImage: "doc.on.doc")
+        }
+        Button {
+            let time = connection.startedAt.formatted(date: .omitted, time: .standard)
+            let exitLabel = connection.rejected ? "REJECT" : (connection.viaProxy ? "PROXY" : "DIRECT")
+            let ms = connection.responseMS.map { "\($0)ms" } ?? "--"
+            let detail = "[\(time)] \(connection.srcIP) -> \(hostClean):\(connection.dstPort) | \(exitLabel) | \(connection.outcome.label) | 首响应 \(ms) | 流量 \(bytes(connection.up + connection.down))"
+            model.copyToClipboard(detail, label: "连接详情")
+        } label: {
+            Label("复制连接详情", systemImage: "list.clipboard")
+        }
+        Divider()
         if let shortcut = ConnectionRoutingShortcut(host: connection.dstHost) {
             ForEach(ConnectionRouteAction.allCases, id: \.rawValue) { action in
                 Button {

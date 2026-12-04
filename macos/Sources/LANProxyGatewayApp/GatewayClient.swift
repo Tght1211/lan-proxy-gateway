@@ -141,6 +141,10 @@ struct GatewayClient {
         try await output(arguments: ["egress", "direct"], privileged: false)
     }
 
+    func setProxyFailAction(_ action: String) async throws -> String {
+        try await output(arguments: ["egress", "fail-action", "--action", action], privileged: false)
+    }
+
     func learningAction(_ action: String, host: String) async throws -> String {
         try await output(arguments: ["learning", action, host], privileged: false)
     }

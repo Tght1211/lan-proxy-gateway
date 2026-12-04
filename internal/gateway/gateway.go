@@ -79,8 +79,8 @@ func (g *Gateway) Enable(fwCfg firewall.Config) error {
 		return g.enableHotspot(fwCfg)
 	}
 
-	if g.info.Interface == "" {
-		if err := g.detect(); err != nil {
+	if fwCfg.Iface == "" || fwCfg.GatewayIP == "" {
+		if err := g.detect(); err != nil && g.info.Interface == "" {
 			return fmt.Errorf("detect network: %w", err)
 		}
 	}
@@ -103,10 +103,11 @@ func (g *Gateway) Enable(fwCfg firewall.Config) error {
 	}
 
 	state := runtimeState{
-		Iface:              g.info.Interface,
-		WeEnabledIPForward: existing.WeEnabledIPForward || !priorForward,
-		WeEnabledPF:        existing.WeEnabledPF || report.WeEnabledPF,
-		FirewallApplied:    true,
+		Iface:               g.info.Interface,
+		WeEnabledIPForward:  existing.WeEnabledIPForward || !priorForward,
+		WeEnabledPF:         existing.WeEnabledPF || report.WeEnabledPF,
+		WeDisabledHWCKSumRX: existing.WeDisabledHWCKSumRX || report.WeDisabledHWCKSumRX,
+		FirewallApplied:     true,
 	}
 	_ = writeRuntimeState(g.statePath, state)
 	return nil
@@ -136,6 +137,9 @@ func (g *Gateway) Disable() error {
 	}
 	if state.WeEnabledPF && !preserve {
 		_ = firewall.DisablePF()
+	}
+	if state.WeDisabledHWCKSumRX {
+		_ = firewall.RestoreHWCKSumRX()
 	}
 	_ = removeRuntimeState(g.statePath)
 	if fwErr != nil {

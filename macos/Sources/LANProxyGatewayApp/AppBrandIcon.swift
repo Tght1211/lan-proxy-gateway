@@ -95,6 +95,28 @@ final class StatusBarController: ObservableObject {
 
     private func buildMenu() -> NSMenu {
         let menu = NSMenu()
+        if let model {
+            let statusLine: String
+            if model.isRunning {
+                let ip = model.status?.gateway.localIP.nonEmpty ?? "--"
+                statusLine = model.isProxyDown
+                    ? "网关运行中（代理已降级直连） · \(ip)"
+                    : "网关运行中 · \(ip)"
+            } else {
+                statusLine = "网关核心已停止"
+            }
+            let header = NSMenuItem(title: statusLine, action: nil, keyEquivalent: "")
+            header.isEnabled = false
+            menu.addItem(header)
+            if model.isRunning {
+                let proxyMS = model.stats?.health(for: "proxy")?.latencyMS
+                let latencyText = (proxyMS != nil && proxyMS! > 0) ? "\(Int(proxyMS!.rounded())) ms" : "--"
+                let detail = NSMenuItem(title: "活跃设备 \(model.activeDeviceCount) 台 · 代理延迟 \(latencyText)", action: nil, keyEquivalent: "")
+                detail.isEnabled = false
+                menu.addItem(detail)
+            }
+            menu.addItem(.separator())
+        }
         menu.addItem(withTitle: "打开控制台", action: #selector(openConsole), keyEquivalent: "")
         menu.addItem(.separator())
 

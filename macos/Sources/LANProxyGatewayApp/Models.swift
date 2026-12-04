@@ -10,6 +10,8 @@ struct GatewayStatus: Decodable {
     let routing: [RoutingRule]?
     let dns: DNSStatus
     let quicBlock: Bool
+    let ipv6Policy: String?
+    let proxyFailAction: String?
     let gateway: NetworkStatus
     let ports: PortsStatus
     let configFile: String
@@ -20,6 +22,8 @@ struct GatewayStatus: Decodable {
         case httpProxy = "http_proxy"
         case configured, running, egress, proxy, routing, dns, gateway, ports
         case quicBlock = "quic_block"
+        case ipv6Policy = "ipv6_policy"
+        case proxyFailAction = "proxy_fail_action"
         case configFile = "config_file"
         case logFile = "log_file"
     }

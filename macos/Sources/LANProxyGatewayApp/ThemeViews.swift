@@ -132,7 +132,7 @@ struct ThemeSelectorPanel: View {
         CustomThemeStore.delete(id: id)
         customThemes = CustomThemeStore.loadAll()
         if model.themeID == id {
-            model.themeID = "cream"
+            model.themeID = "graphite"
         }
         pendingDeleteID = nil
     }

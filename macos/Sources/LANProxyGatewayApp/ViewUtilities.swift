@@ -14,7 +14,17 @@ struct IconButtonStyle: ButtonStyle {
 
 struct ActionButtonStyle: ButtonStyle {
     let tint: Color
-    func makeBody(configuration: Configuration) -> some View { configuration.label.font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.canvas).padding(.horizontal, 13).frame(minHeight: 30).background(tint.opacity(configuration.isPressed ? 0.72 : 0.92)).clipShape(RoundedRectangle(cornerRadius: Theme.radiusSmall)) }
+    @Environment(\.isEnabled) private var isEnabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(Theme.canvas)
+            .padding(.horizontal, 13)
+            .frame(minHeight: 30)
+            .background(tint.opacity(configuration.isPressed ? 0.72 : (isEnabled ? 0.92 : 0.42)))
+            .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSmall))
+            .opacity(isEnabled ? 1 : 0.75)
+    }
 }
 
 struct DarkFieldStyle: TextFieldStyle {

@@ -13,8 +13,14 @@ struct NetworkOverviewView: View {
     var body: some View {
         GeometryReader { viewport in
             ScrollView(.vertical) {
-                VStack(alignment: .leading, spacing: NetworkOverviewSizing.spacing) {
-                    summary
+                VStack(alignment: .leading, spacing: 18) {
+                    if !model.isConfigured || !model.isRunning {
+                        coreStoppedCard
+                    }
+                    bentoSummary(width: max(0, viewport.size.width - 44))
+                    if model.isRunning {
+                        runtimeStatusStrip
+                    }
                     NetworkTopologyView { sheet = $0 }
                     NetworkExitsView(availableWidth: max(0, viewport.size.width - 44))
                 }.padding(22).frame(maxWidth: .infinity)
@@ -28,64 +34,266 @@ struct NetworkOverviewView: View {
             if active { refreshTraffic(model.stats) }
         }
     }
-    private var summary: some View {
-        NetworkSummaryLayout {
-            deviceMetric
-            recordedMetric
-            throughputSummary
-            stabilitySummary
+    private var coreStoppedCard: some View {
+        Panel {
+            HStack(spacing: 16) {
+                Image(systemName: model.isConfigured ? "power.circle.fill" : "sparkles")
+                    .font(.system(size: 28))
+                    .foregroundStyle(Theme.cyan)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(model.isConfigured ? "网关核心当前已停止" : "欢迎使用 LAN Proxy Gateway")
+                        .font(.system(size: 15, weight: .semibold))
+                    Text(model.isConfigured
+                         ? "启动后即可自动接管局域网设备流量、提供透明代理与 HTTP/PAC 共享，并启用端到端健康监测。"
+                         : "一键初始化配置并启动核心，随后前往「设备接入」即可给 PS5、手机和电视快速配置代理。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.muted)
+                }
+                Spacer(minLength: 12)
+                Button("设备接入") { model.selectedSection = .devices }
+                Button(model.isConfigured ? "启动核心" : "初始化并启动") {
+                    model.initializeAndStart()
+                }
+                .buttonStyle(StudioButtonStyle(primary: true))
+                .disabled(model.isBusy)
+            }
         }
-        .background { NetworkSummarySeparators().stroke(Theme.border.opacity(0.6), lineWidth: 0.7) }
-        .padding(.vertical, 14).overlay(alignment: .top) { Rectangle().fill(Theme.border).frame(height: 0.7) }
-            .overlay(alignment: .bottom) { Rectangle().fill(Theme.border).frame(height: 0.7) }
     }
-    private var deviceMetric: some View {
-        Button { model.selectedSection = .devices } label: {
-            overviewMetric("在线设备", "\(model.activeDeviceCount)", "台", footnote: "近 10 分钟有流量")
-        }.buttonStyle(.plain).help("查看接入设备")
-    }
-    private var recordedMetric: some View {
-        let traffic = trafficSummary
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("流量构成").font(.caption)
-                Spacer(minLength: 4)
-                Text("本季度已记录").font(.system(size: 9))
-            }.foregroundStyle(Theme.muted)
-            HStack(spacing: 18) {
-                trafficMetric("代理", bytes: traffic.proxy, available: traffic.hasData, color: Theme.cyan)
-                trafficMetric("直连", bytes: traffic.direct, available: traffic.hasData, color: Theme.lime)
-            }.frame(height: 28, alignment: .leading)
-            VStack(alignment: .leading, spacing: 4) {
-                GeometryReader { geometry in
-                    HStack(spacing: 0) {
-                        Rectangle().fill(Theme.cyan).frame(width: traffic.total > 0 ? geometry.size.width * Double(traffic.proxy) / Double(traffic.total) : 0)
-                        Rectangle().fill(Theme.lime).frame(width: traffic.total > 0 ? geometry.size.width * Double(traffic.direct) / Double(traffic.total) : 0)
+
+    private var runtimeStatusStrip: some View {
+        HStack(spacing: 14) {
+            if let identity = model.stats?.health(for: "proxy")?.egressIdentity ?? model.stats?.health.egressIdentity {
+                HStack(spacing: 6) {
+                    Image(systemName: "globe.asia.australia.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.cyan)
+                    Text("出口 IP")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.muted)
+                    Text(identity.ip)
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    if let region = [identity.countryCode, identity.city].compactMap({ $0?.nonEmpty }).joined(separator: " · ").nonEmpty {
+                        Text(region)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.muted)
                     }
-                }.frame(height: 4).background(Theme.border.opacity(0.4)).clipShape(Capsule())
-                Text(traffic.hasData ? "合计 \(shortBytes(traffic.total))" : "等待流量记录")
-                    .font(.system(size: 9)).foregroundStyle(Theme.muted)
-            }.frame(height: 20, alignment: .leading)
-        }.help("按本季度已保留的网关流量记录统计，不包含未经过网关的流量。" + (traffic.unclassified > 0 ? "另有 \(shortBytes(traffic.unclassified)) 历史流量未标注出口，不计入代理或直连。" : ""))
+                    CopyButton(value: identity.ip, label: "公网出口 IP")
+                }
+                Divider().frame(height: 14)
+            }
+
+            if let comps = model.stats?.components, !comps.isEmpty {
+                HStack(spacing: 10) {
+                    Text("组件")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.muted)
+                    ForEach(comps) { comp in
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(comp.running && comp.crashes == 0 ? Theme.lime : comp.running ? Theme.yellow : Theme.coral)
+                                .frame(width: 6, height: 6)
+                            Text(comp.name)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(comp.running ? Theme.text : Theme.coral)
+                        }
+                        .help(comp.crashes > 0 ? "\(comp.name) 曾异常重启 \(comp.crashes) 次" : "\(comp.name) 运行正常")
+                    }
+                }
+            }
+
+            if let hp = model.status?.httpProxy, hp.enabled, let ip = model.status?.gateway.localIP.nonEmpty {
+                Divider().frame(height: 14)
+                let pacURL = "http://\(ip):\(hp.port)/proxy.pac"
+                Button {
+                    model.copyToClipboard(pacURL, label: "PAC 网址")
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "link")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Theme.lime)
+                        Text("PAC :\(hp.port)")
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background(Theme.lime.opacity(0.11))
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("点击复制 PAC 自动代理地址：\(pacURL)")
+            }
+
+            Spacer(minLength: 8)
+
+            Menu {
+                Button("故障时自动切直连（推荐）") { Task { await model.setProxyFailAction("direct") } }
+                Button("故障时拒绝连接（防直连泄漏）") { Task { await model.setProxyFailAction("reject") } }
+                Button("保持代理（不自动回退）") { Task { await model.setProxyFailAction("keep-proxy") } }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "shield.lefthalf.filled")
+                        .font(.system(size: 11))
+                        .foregroundStyle(model.isProxyDown ? Theme.coral : Theme.cyan)
+                    Text("兜底：\(failActionShortLabel)")
+                        .font(.system(size: 11, weight: .medium))
+                }
+                .padding(.horizontal, 9).padding(.vertical, 4)
+                .background(Theme.panelRaised.opacity(0.7))
+                .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(model.isBusy)
+            .help("当上游代理端口断开或端到端探测连续失败时的处理策略")
+        }
+        .padding(.horizontal, 14).padding(.vertical, 9)
+        .background(Theme.panel.opacity(0.72))
+        .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSmall))
+        .overlay(RoundedRectangle(cornerRadius: Theme.radiusSmall).stroke(Theme.border, lineWidth: 0.7))
     }
-    private func trafficMetric(_ title: String, bytes: Int64, available: Bool, color: Color) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 4) {
-            Text(title).font(.system(size: 10)).foregroundStyle(Theme.muted)
-            Text(available ? shortBytes(bytes) : "—").font(.system(size: 20, weight: .semibold))
-                .foregroundStyle(color).monospacedDigit().lineLimit(1).minimumScaleFactor(0.65)
+
+    private var failActionShortLabel: String {
+        switch model.proxyFailAction {
+        case "reject": return "拒绝防泄漏"
+        case "keep-proxy": return "保持代理"
+        default: return "自动切直连"
         }
     }
-    private var throughputSummary: some View { NetworkThroughputSummary() }
-    private var stabilitySummary: some View { NetworkGlobalHealthSummary() }
-    private func overviewMetric(_ title: String, _ value: String, _ unit: String, footnote: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.caption).foregroundStyle(Theme.muted)
-            HStack(alignment: .firstTextBaseline, spacing: 5) {
-                Text(model.stats == nil ? "—" : value).font(.system(size: 22, weight: .semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
-                if !unit.isEmpty { Text(unit).font(.system(size: 10)).foregroundStyle(Theme.muted) }
-            }.frame(height: 28, alignment: .leading)
-            Text(footnote).font(.system(size: 10)).foregroundStyle(Theme.muted).frame(height: 20, alignment: .leading)
-        }.frame(maxWidth: .infinity, alignment: .leading)
+
+    private func bentoSummary(width: CGFloat) -> some View {
+        let cols = width >= 920 ? 4 : (width >= 560 ? 2 : 1)
+        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: cols), spacing: 14) {
+            deviceBentoCard
+            throughputBentoCard
+            trafficBentoCard
+            healthBentoCard
+        }
+    }
+
+    private func bentoHeader(title: String, badge: String, icon: String, tint: Color) -> some View {
+        HStack(spacing: 8) {
+            ZStack {
+                Circle().fill(tint.opacity(0.15))
+                Image(systemName: icon)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(tint)
+            }
+            .frame(width: 24, height: 24)
+            Text(title)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Theme.muted)
+            Spacer(minLength: 4)
+            Text(badge)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(Theme.muted.opacity(0.85))
+        }
+    }
+
+    private var deviceBentoCard: some View {
+        Button { model.selectedSection = .devices } label: {
+            Panel(padding: 16, accent: Theme.cyan) {
+                VStack(alignment: .leading, spacing: 10) {
+                    bentoHeader(title: "在线设备", badge: "近 10 分钟", icon: "desktopcomputer", tint: Theme.cyan)
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Text(model.stats == nil ? "—" : "\(model.activeDeviceCount)")
+                            .font(.system(size: 28, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                        Text("台")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(Theme.muted)
+                        Spacer()
+                        Image(systemName: "arrow.up.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Theme.muted)
+                    }
+                    Text("已记录 \(model.visibleDevices.count) 台 · 点击管理策略")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.muted)
+                        .lineLimit(1)
+                }
+                .frame(minHeight: 96, alignment: .topLeading)
+            }
+        }
+        .buttonStyle(.plain)
+        .help("点击前往设备接入与策略管理")
+    }
+
+    private var throughputBentoCard: some View {
+        Panel(padding: 16, accent: Theme.cyan) {
+            VStack(alignment: .leading, spacing: 8) {
+                bentoHeader(title: "实时吞吐", badge: "近 1 分钟", icon: "waveform.path.ecg", tint: Theme.cyan)
+                NetworkThroughputSummary()
+            }
+            .frame(minHeight: 96, alignment: .topLeading)
+        }
+    }
+
+    private var trafficBentoCard: some View {
+        let traffic = trafficSummary
+        let proxyPct = traffic.total > 0 ? Int((Double(traffic.proxy) / Double(traffic.total) * 100).rounded()) : 0
+        return Panel(padding: 16, accent: Theme.lime) {
+            VStack(alignment: .leading, spacing: 10) {
+                bentoHeader(title: "流量构成", badge: "本季已记录", icon: "chart.bar.fill", tint: Theme.lime)
+                HStack(spacing: 14) {
+                    trafficMetric("代理", bytes: traffic.proxy, available: traffic.hasData, color: Theme.cyan)
+                    trafficMetric("直连", bytes: traffic.direct, available: traffic.hasData, color: Theme.lime)
+                }
+                VStack(alignment: .leading, spacing: 5) {
+                    GeometryReader { geometry in
+                        HStack(spacing: 1) {
+                            Rectangle()
+                                .fill(Theme.cyan)
+                                .frame(width: traffic.total > 0 ? geometry.size.width * Double(traffic.proxy) / Double(traffic.total) : 0)
+                            Rectangle()
+                                .fill(Theme.lime)
+                                .frame(width: traffic.total > 0 ? geometry.size.width * Double(traffic.direct) / Double(traffic.total) : 0)
+                        }
+                    }
+                    .frame(height: 6)
+                    .background(Theme.panelRaised)
+                    .clipShape(Capsule())
+                    HStack {
+                        Text(traffic.hasData ? "合计 \(shortBytes(traffic.total))" : "等待流量记录")
+                        Spacer()
+                        if traffic.total > 0 {
+                            Text("代理 \(proxyPct)%")
+                                .foregroundStyle(Theme.cyan)
+                        }
+                    }
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Theme.muted)
+                }
+            }
+            .frame(minHeight: 96, alignment: .topLeading)
+        }
+        .help("按本季度已保留的网关流量记录统计，不包含未经过网关的流量。" + (traffic.unclassified > 0 ? "另有 \(shortBytes(traffic.unclassified)) 历史流量未标注出口，不计入代理或直连。" : ""))
+    }
+
+    private var healthBentoCard: some View {
+        let tint: Color = !model.isRunning ? Theme.muted : (model.isProxyDown ? Theme.coral : Theme.lime)
+        return Panel(padding: 16, accent: tint) {
+            VStack(alignment: .leading, spacing: 8) {
+                bentoHeader(
+                    title: "出口健康",
+                    badge: "近 5 分钟",
+                    icon: model.isProxyDown ? "exclamationmark.shield.fill" : "checkmark.shield.fill",
+                    tint: tint
+                )
+                NetworkGlobalHealthSummary()
+            }
+            .frame(minHeight: 96, alignment: .topLeading)
+        }
+    }
+
+    private func trafficMetric(_ title: String, bytes: Int64, available: Bool, color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.system(size: 10)).foregroundStyle(Theme.muted)
+            Text(available ? shortBytes(bytes) : "—")
+                .font(.system(size: 17, weight: .bold, design: .rounded))
+                .foregroundStyle(color)
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.65)
+        }
     }
 }
 
@@ -161,18 +369,28 @@ private struct NetworkGlobalHealthSummary: View {
         }
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("网络出口健康").font(.caption).foregroundStyle(Theme.muted)
-            HStack(alignment: .firstTextBaseline, spacing: 5) {
-                Text(current.title).font(.system(size: 19, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.7)
-                Text("\(current.healthyCount)/\(current.conditions.count)").font(.system(size: 10)).foregroundStyle(Theme.muted)
-            }.frame(height: 28, alignment: .leading)
-            HStack(spacing: 2) {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(current.title)
+                    .font(.system(size: 21, weight: .bold, design: .rounded))
+                    .foregroundStyle(current.hasFailure ? Theme.coral : Theme.text)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Spacer(minLength: 4)
+                Text("\(current.healthyCount)/\(current.conditions.count)")
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(current.hasFailure ? Theme.coral : Theme.lime)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background((current.hasFailure ? Theme.coral : Theme.lime).opacity(0.14))
+                    .clipShape(Capsule())
+            }
+            HStack(spacing: 2.5) {
                 ForEach(Array(history.enumerated()), id: \.offset) { _, sample in
-                    RoundedRectangle(cornerRadius: 2).fill(color(sample)).frame(height: 10)
+                    RoundedRectangle(cornerRadius: 2.5).fill(color(sample)).frame(height: 16)
                         .help("近期探测与连接响应 · \(sample.title) · 正常 \(sample.healthyCount)/\(sample.conditions.count)")
                 }
-            }.frame(height: 20, alignment: .center)
+            }
         }.help("汇总已配置的代理与直连出口，拒绝规则不计入。正常数来自各出口的独立探测或真实连接响应；直连探测百度，无记录显示待检测。时间条回看近 5 分钟的探测与连接响应，不把单个出口延迟当作全局延迟。")
             .onAppear { refresh(model.stats) }
             .onReceive(model.$stats.dropFirst()) { refresh($0) }
@@ -268,31 +486,44 @@ struct NetworkThroughputSummary: View {
     private var points: [TrafficPoint] { (model.stats?.relay.traffic ?? []).filter { (0...60).contains(end.timeIntervalSince($0.at)) } }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("实时下载 / 上传").font(.caption)
-                Spacer(minLength: 4)
-                Text("近 1 分钟").font(.system(size: 9))
-            }.foregroundStyle(Theme.muted)
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
                 rate(points.last?.down, icon: "arrow.down", color: Theme.cyan)
                 rate(points.last?.up, icon: "arrow.up", color: Theme.yellow)
-            }.frame(height: 28, alignment: .leading)
+            }
             Chart(points) { point in
-                LineMark(x: .value("时间", point.at), y: .value("下载", Double(point.down) / 5), series: .value("方向", "下载")).foregroundStyle(Theme.cyan)
-                LineMark(x: .value("时间", point.at), y: .value("上传", Double(point.up) / 5), series: .value("方向", "上传")).foregroundStyle(Theme.yellow)
+                AreaMark(
+                    x: .value("时间", point.at),
+                    y: .value("下载", Double(point.down) / 5)
+                )
+                .interpolationMethod(.catmullRom)
+                .foregroundStyle(
+                    LinearGradient(
+                        colors: [Theme.cyan.opacity(0.32), Theme.cyan.opacity(0.02)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                LineMark(x: .value("时间", point.at), y: .value("下载", Double(point.down) / 5), series: .value("方向", "下载"))
+                    .interpolationMethod(.catmullRom)
+                    .foregroundStyle(Theme.cyan)
+                    .lineStyle(StrokeStyle(lineWidth: 1.8))
+                LineMark(x: .value("时间", point.at), y: .value("上传", Double(point.up) / 5), series: .value("方向", "上传"))
+                    .interpolationMethod(.catmullRom)
+                    .foregroundStyle(Theme.yellow.opacity(0.85))
+                    .lineStyle(StrokeStyle(lineWidth: 1.3))
             }
             .chartXScale(domain: end.addingTimeInterval(-60)...end)
             .chartXAxis(.hidden).chartYAxis(.hidden).chartLegend(.hidden)
-            .frame(height: 20)
-            .overlay { if points.isEmpty { Text("等待流量采样").font(.system(size: 9)).foregroundStyle(Theme.muted) } }
+            .frame(height: 30)
+            .overlay { if points.isEmpty { Text("等待流量采样").font(.system(size: 10)).foregroundStyle(Theme.muted) } }
         }.help("最近 1 分钟吞吐趋势，青色下载、黄色上传；核心每 5 秒采样。")
     }
     private func rate(_ bytes: Int64?, icon: String, color: Color) -> some View {
         HStack(spacing: 3) {
-            Image(systemName: icon).font(.system(size: 11))
+            Image(systemName: icon).font(.system(size: 10.5, weight: .bold))
             Text(bytes.map { shortBytes($0 / 5) } ?? "—")
-                .font(.system(size: 22, weight: .semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
-            Text("/s").font(.system(size: 9))
+                .font(.system(size: 17, weight: .bold, design: .rounded)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+            Text("/s").font(.system(size: 9.5))
         }.foregroundStyle(color)
     }
 }

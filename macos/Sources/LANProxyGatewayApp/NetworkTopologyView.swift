@@ -50,23 +50,34 @@ private struct NetworkTopologyNodeLabel: View, Equatable {
     let width: CGFloat
 
     var body: some View {
-        VStack(spacing: 9) {
-            StudioIcon(icon)
-                .frame(width: 30, height: 30)
-                .hidden()
-                .anchorPreference(key: NetworkTopologyIconAnchors.self, value: .bounds) { [id: $0] }
-                .frame(height: 34)
-            Text(title).font(.system(size: 12, weight: .medium))
+        VStack(spacing: 7) {
+            ZStack {
+                Circle()
+                    .fill(Theme.panelRaised.opacity(inactive ? 0.5 : 0.92))
+                    .overlay(Circle().stroke(Theme.border.opacity(inactive ? 0.4 : 0.85), lineWidth: 0.9))
+                    .frame(width: 42, height: 42)
+                StudioIcon(icon)
+                    .frame(width: 22, height: 22)
+                    .hidden()
+                    .anchorPreference(key: NetworkTopologyIconAnchors.self, value: .bounds) { [id: $0] }
+            }
+            .frame(height: 44)
+            Text(title).font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(inactive ? Theme.muted : Theme.text)
                 .lineLimit(1).minimumScaleFactor(0.85)
-            Text(detail).font(.system(size: 10)).foregroundStyle(Theme.muted).lineLimit(2)
+            Text(detail).font(.system(size: 10)).foregroundStyle(Theme.muted).lineLimit(1)
             if let probeText {
                 HStack(spacing: 4) {
                     Circle().fill(probeOK ? Theme.lime : Theme.coral).frame(width: 5, height: 5)
-                    Text(probeText).font(.system(size: 10))
-                }.foregroundStyle(probeOK ? Theme.lime : Theme.coral)
+                    Text(probeText).font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                }
+                .foregroundStyle(probeOK ? Theme.lime : Theme.coral)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1.5)
+                .background((probeOK ? Theme.lime : Theme.coral).opacity(0.12))
+                .clipShape(Capsule())
             }
-        }.frame(width: width, height: 86).contentShape(Rectangle()).opacity(inactive ? 0.45 : 1)
+        }.frame(width: width, height: 92).contentShape(Rectangle()).opacity(inactive ? 0.48 : 1)
     }
 }
 
@@ -111,7 +122,8 @@ struct NetworkTopologyView: View {
         list.append(NetworkNode(id: "reject", title: "拒绝", icon: "nosign", detail: "本机终止", column: 5, row: 3, destination: .reject))
         list.append(NetworkNode(id: "internet", title: "互联网", icon: "globe.americas", detail: "目标服务", column: 6, row: 1.5, destination: .internet))
         if model.status?.proxy?.isEmpty == false {
-            list.append(NetworkNode(id: "proxy", title: "代理出口", icon: "cloud", detail: model.status?.proxy ?? "", column: 5, row: 0, destination: .proxy))
+            let proxyDetail = model.isProxyDown ? "已熔断降级" : (model.status?.proxy ?? "")
+            list.append(NetworkNode(id: "proxy", title: "代理出口", icon: "cloud", detail: proxyDetail, column: 5, row: 0, destination: .proxy))
         }
         return list
     }
@@ -138,27 +150,57 @@ struct NetworkTopologyView: View {
     var body: some View {
         let topologyNodes = nodes
         let topologyLinks = links
-        return Panel {
+        return Panel(padding: 18, accent: Theme.cyan) {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
-                    Text("连接航路").font(.headline)
-                    Text("设备 → 规则 → 出口").font(.caption2).foregroundStyle(Theme.muted)
+                    HStack(spacing: 8) {
+                        ZStack {
+                            Circle().fill(Theme.cyan.opacity(0.14))
+                            Image(systemName: "point.3.connected.trianglepath.dotted")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Theme.cyan)
+                        }
+                        .frame(width: 26, height: 26)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("实时流量航路拓扑").font(.system(size: 14, weight: .semibold))
+                            Text("点击任意节点即可快速查看配置与明细").font(.system(size: 10.5)).foregroundStyle(Theme.muted)
+                        }
+                    }
                     Spacer()
                     NetworkFlowPalettePicker()
                 }
                 GeometryReader { geo in
                     let positions = Dictionary(uniqueKeysWithValues: topologyNodes.map { ($0.id, position($0, width: geo.size.width, height: geo.size.height)) })
                     ZStack(alignment: .topLeading) {
-                        Canvas { context, _ in
+                        // Subtle architectural blueprint dot-grid
+                        Canvas { context, size in
+                            let step: CGFloat = 22
+                            let dotColor = Theme.border.opacity(Theme.palette.isDark ? 0.28 : 0.35)
+                            var y: CGFloat = 14
+                            while y < size.height {
+                                var x: CGFloat = 14
+                                while x < size.width {
+                                    context.fill(Path(ellipseIn: CGRect(x: x - 0.8, y: y - 0.8, width: 1.6, height: 1.6)), with: .color(dotColor))
+                                    x += step
+                                }
+                                y += step
+                            }
                             for (source, destination) in topologyLinks {
                                 guard let sourcePosition = positions[source], let destinationPosition = positions[destination] else { continue }
-                                let start = CGPoint(x: sourcePosition.x + (source == "learning" ? 0 : 22), y: sourcePosition.y + (source == "learning" ? -22 : 0))
-                                let end = CGPoint(x: destinationPosition.x - (source == "learning" ? 0 : 22), y: destinationPosition.y + (source == "learning" ? 40 : 0))
-                                context.stroke(curve(start, end), with: .color(Theme.border.opacity(0.75)), style: StrokeStyle(lineWidth: 1.3, dash: source == "learning" ? [3, 5] : []))
+                                let start = CGPoint(x: sourcePosition.x + (source == "learning" ? 0 : 24), y: sourcePosition.y + (source == "learning" ? -24 : 0))
+                                let end = CGPoint(x: destinationPosition.x - (source == "learning" ? 0 : 24), y: destinationPosition.y + (source == "learning" ? 42 : 0))
+                                context.stroke(curve(start, end), with: .color(Theme.border.opacity(0.8)), style: StrokeStyle(lineWidth: 1.4, dash: source == "learning" ? [4, 5] : []))
                             }
                         }.allowsHitTesting(false)
                         ForEach(Array(["设备","接入方式","Mac 网络入口","设备策略","流量规则","网络出口","目标服务"].enumerated()), id: \.offset) { column, title in
-                            Text(title).font(.system(size: 11)).foregroundStyle(Theme.muted).frame(width: geo.size.width/7).position(x: geo.size.width*(Double(column)+0.5)/7,y:8)
+                            Text(title)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(Theme.muted)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Theme.panelRaised.opacity(0.75))
+                                .clipShape(Capsule())
+                                .position(x: geo.size.width * (Double(column) + 0.5) / 7, y: 12)
                         }
                         ForEach(topologyNodes) { node in
                             let probe = recentProbe(for: node.id)
@@ -183,6 +225,10 @@ struct NetworkTopologyView: View {
                         }.allowsHitTesting(false)
                     }
                 }.frame(height: NetworkTopologyLayout.minimumHeight(deviceCount: topologyDevices.nodeCount))
+                .padding(.vertical, 6)
+                .background(Theme.canvas.opacity(Theme.palette.isDark ? 0.55 : 0.45))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.border.opacity(0.6), lineWidth: 0.8))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 HStack {
                     Text(topologyDevices.nodeCount == 0 ? "等待设备接入" : "真实连接采样 · 点击图标配置").font(.caption2).foregroundStyle(Theme.muted)
                     Spacer()
@@ -208,7 +254,7 @@ struct NetworkTopologyView: View {
         let iconPaths = Dictionary(uniqueKeysWithValues: nodes.compactMap { node in
             iconBounds[node.id].map { (node.id, NetworkTopologyIconPaths(icon: node.icon, bounds: $0)) }
         })
-        return TimelineView(.animation(minimumInterval: reducedMotion ? 0.5 : 1.0 / 30,
+        return TimelineView(.animation(minimumInterval: reducedMotion ? 0.5 : 1.0 / 20,
                                        paused: !isActive || flights.isEmpty)) { timeline in
             Canvas { context, _ in
                 let live = flights.filter { timeline.date.timeIntervalSince($0.start) >= 0 && timeline.date.timeIntervalSince($0.start) < $0.duration }

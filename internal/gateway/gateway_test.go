@@ -13,9 +13,13 @@ import (
 type fakePlatform struct {
 	calls     []string
 	forwardOn bool
+	netInfo   platform.NetworkInfo
 }
 
 func (f *fakePlatform) DetectNetwork() (platform.NetworkInfo, error) {
+	if f.netInfo.Interface != "" || f.netInfo.IP != "" {
+		return f.netInfo, nil
+	}
 	return platform.NetworkInfo{Interface: "eth0", IP: "10.0.0.1"}, nil
 }
 func (f *fakePlatform) EnableIPForward() error {
@@ -164,5 +168,27 @@ func TestDisable_NoStateIsSafeNoop(t *testing.T) {
 	}
 	if contains(fw.calls, "Remove") {
 		t.Fatalf("Remove must NOT run when nothing was applied; got %v", fw.calls)
+	}
+}
+
+func TestEnable_RefreshesDetectedIPOnReapply(t *testing.T) {
+	fp := &fakePlatform{netInfo: platform.NetworkInfo{Interface: "en1", IP: "192.168.12.116"}}
+	fw := &fakeFirewall{}
+	g := newGateway(t, fp, fw)
+
+	if err := g.Enable(firewall.Config{RedirPort: 17892}); err != nil {
+		t.Fatalf("first Enable: %v", err)
+	}
+	if fw.applied.Iface != "en1" || fw.applied.GatewayIP != "192.168.12.116" {
+		t.Fatalf("first firewall cfg = %+v", fw.applied)
+	}
+
+	// Host IP changes; re-applying Enable must refresh detected IP instead of reusing stale cache.
+	fp.netInfo = platform.NetworkInfo{Interface: "en1", IP: "192.168.12.100"}
+	if err := g.Enable(firewall.Config{RedirPort: 17892}); err != nil {
+		t.Fatalf("second Enable: %v", err)
+	}
+	if fw.applied.GatewayIP != "192.168.12.100" || g.Info().IP != "192.168.12.100" {
+		t.Fatalf("stale IP remained after re-Enable: applied=%+v info=%+v", fw.applied, g.Info())
 	}
 }

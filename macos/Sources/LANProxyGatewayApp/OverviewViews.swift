@@ -203,6 +203,7 @@ struct FallbackLearningPopover: View {
     @Environment(\.dismiss) private var dismiss
     let onEditRules: () -> Void
     var embedded = false
+    var fillHeight = false
     @State private var showSettings = false
     @State private var tab = LearningRecordState.saved.rawValue
     @State private var search = ""
@@ -274,6 +275,31 @@ struct FallbackLearningPopover: View {
                 TextField("搜索域名、服务或规则分组", text: $search).textFieldStyle(.plain)
                 if !search.isEmpty { Button("清除") { search = "" } }
                 Text("\(page.matched) / \(page.total) 条").font(.caption).foregroundStyle(Theme.muted).fixedSize()
+                if model.stats?.fallback?.strategy == "direct-first" && !page.entries.isEmpty {
+                    Divider().frame(height: 16)
+                    if state == .pending {
+                        let readyHosts = page.entries.filter { $0.confirmations >= threshold }.map(\.host)
+                        Button("一键采纳本页达标（\(readyHosts.count)）") {
+                            Task { await model.batchLearningAction("accept", hosts: readyHosts) }
+                        }
+                        .font(.caption)
+                        .disabled(readyHosts.isEmpty || model.isBusy)
+                    } else if state == .saved {
+                        let hosts = page.entries.map(\.host)
+                        Button("批量撤销本页（\(hosts.count)）") {
+                            Task { await model.batchLearningAction("undo", hosts: hosts) }
+                        }
+                        .font(.caption)
+                        .disabled(hosts.isEmpty || model.isBusy)
+                    } else if state == .ignored {
+                        let hosts = page.entries.map(\.host)
+                        Button("批量恢复本页（\(hosts.count)）") {
+                            Task { await model.batchLearningAction("restore", hosts: hosts) }
+                        }
+                        .font(.caption)
+                        .disabled(hosts.isEmpty || model.isBusy)
+                    }
+                }
             }.padding(10).background(Theme.panelRaised).cornerRadius(8)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
@@ -333,7 +359,11 @@ struct FallbackLearningPopover: View {
                 Button("下一页") { showPage(page.number + 1) }.disabled(page.number + 1 >= page.pageCount)
             }
             Text("收到响应只证明连接有数据，不保证业务成功。撤销会同时暂停学习；恢复后需重新观察，不会立即添加规则。").font(.caption).foregroundStyle(Theme.muted)
-        }.padding(embedded ? 0:24).frame(maxWidth:embedded ? .infinity:800).frame(height:embedded ? 520:680)
+        }
+        .padding(embedded ? 0 : 24)
+        .frame(maxWidth: embedded ? .infinity : 800)
+        .frame(minHeight: (embedded && fillHeight) ? 340 : nil, maxHeight: (embedded && fillHeight) ? .infinity : nil)
+        .frame(height: (embedded && fillHeight) ? nil : (embedded ? 520 : 680))
         .disabled(model.isBusy)
         .onAppear { refresh(model.stats) }
         .onReceive(model.$stats.dropFirst()) { refresh($0) }

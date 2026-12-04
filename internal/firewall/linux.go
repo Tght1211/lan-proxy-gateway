@@ -43,3 +43,6 @@ func newPlatformManager() Manager {
 
 // DisablePF is a no-op on Linux (pf only exists on macOS).
 func DisablePF() error { return nil }
+
+// RestoreHWCKSumRX is a no-op on Linux.
+func RestoreHWCKSumRX() error { return nil }

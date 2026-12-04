@@ -77,7 +77,10 @@ struct DeviceTrafficSheet: View {
         }.sorted { $0.startedAt > $1.startedAt }
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        let screenSize = NSApp.keyWindow?.screen?.visibleFrame.size ?? NSScreen.main?.visibleFrame.size ?? CGSize(width: 1440, height: 900)
+        let sheetWidth = max(780, min(1040, screenSize.width - 80))
+        let sheetHeight = max(560, min(720, screenSize.height - 120))
+        return VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text("设备流量明细").font(.title2.bold())
                 Spacer()
@@ -160,7 +163,7 @@ struct DeviceTrafficSheet: View {
             Text("代理入口表示实际连接的上游端口，不包含 Mac 自身其他应用使用该端口的流量，也不等同于代理服务商账单。设备 IP 被重新分配时，请留意设备归属。")
                 .font(.caption2).foregroundStyle(Theme.muted)
         }
-        .padding(22).frame(width: 1000, height: 700)
+        .padding(22).frame(width: sheetWidth, height: sheetHeight)
         .task {
             deviceName = model.deviceLabel(for: device)
             if let current = model.status?.proxy?.split(separator: " ").last.map(String.init), endpoints.contains(current) { endpoint = current }

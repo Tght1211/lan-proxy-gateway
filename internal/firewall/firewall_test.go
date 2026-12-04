@@ -267,6 +267,51 @@ func TestDarwinApplyEnablesPFOnlyWhenDisabled(t *testing.T) {
 	}
 }
 
+func TestDarwinApplyDisablesHWCKSumRXForTCPRedirect(t *testing.T) {
+	var sysctlCalls []string
+	hwcksum := "1"
+	m := &darwinManager{
+		run: func(args ...string) error { return nil },
+		output: func(args ...string) (string, error) {
+			switch strings.Join(args, " ") {
+			case "-s nat":
+				return `nat-anchor "com.apple/*"`, nil
+			case "-s info":
+				return "Status: Enabled for 0 days", nil
+			}
+			return "", fmt.Errorf("unexpected %v", args)
+		},
+		write: func(path string, data []byte) error { return nil },
+		sysctl: func(args ...string) (string, error) {
+			joined := strings.Join(args, " ")
+			sysctlCalls = append(sysctlCalls, joined)
+			if joined == "-n "+hwcksumRXSysctl {
+				return hwcksum + "\n", nil
+			}
+			if joined == "-w "+hwcksumRXSysctl+"=0" {
+				hwcksum = "0"
+				return "", nil
+			}
+			return "", fmt.Errorf("unexpected sysctl %v", args)
+		},
+	}
+	rep, err := m.Apply(Config{Iface: "en1", GatewayIP: "192.168.12.100", RedirPort: 17892, TCPRedirect: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rep.WeDisabledHWCKSumRX {
+		t.Fatalf("expected WeDisabledHWCKSumRX=true, calls=%v", sysctlCalls)
+	}
+	// Second Apply sees hwcksum_rx already 0 and should not re-set WeDisabledHWCKSumRX.
+	rep2, err := m.Apply(Config{Iface: "en1", GatewayIP: "192.168.12.100", RedirPort: 17892, TCPRedirect: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep2.WeDisabledHWCKSumRX {
+		t.Fatalf("expected WeDisabledHWCKSumRX=false when already 0, calls=%v", sysctlCalls)
+	}
+}
+
 func TestDarwinApplyFailsWithoutWildcardAnchor(t *testing.T) {
 	m := &darwinManager{
 		run: func(args ...string) error { return nil },

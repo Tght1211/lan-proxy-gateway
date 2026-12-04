@@ -12,8 +12,8 @@ import (
 	"github.com/tght/lan-proxy-gateway/internal/relay"
 )
 
-// HealthSnapshot is the advisory egress health view (no auto-flipping — v4
-// leaves routing decisions to the upstream proxy and the user).
+// HealthSnapshot is the egress health view. Proxy probe outcomes also feed the
+// relay's outage circuit breaker when proxy_failure.action is "direct".
 type HealthSnapshot struct {
 	Target         string          `json:"target,omitempty"`
 	Healthy        bool            `json:"healthy"`
@@ -210,9 +210,14 @@ func (a *App) probeOnce(ctx context.Context) {
 	dialer, err := buildDialer(egress)
 	if err != nil {
 		a.health.record(err, 0)
+		a.notifyProxyHealth(false)
 		return
 	}
-	if !probeHealth(ctx, dialer, probeTarget, a.health) {
+	ok := probeHealth(ctx, dialer, probeTarget, a.health)
+	if ctx.Err() == nil {
+		a.notifyProxyHealth(ok)
+	}
+	if !ok {
 		return
 	}
 	a.probeIdentity(ctx, dialer, egress, a.health)
