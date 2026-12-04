@@ -5,9 +5,9 @@
 
 **把电脑上已有的代理，共享给手机、电视和游戏机。**
 
-在 Mac 上打开 App、设置代理出口，再让设备连接 Mac 的 Wi-Fi 热点，就可以统一查看连接、统计流量和管理分流。设备端无需安装本项目。
+在 Mac 上打开桌面 App（或全平台 macOS / Linux 命令行），配置上游代理后即可通过 **静态透明网关 / HTTP & PAC（含扫码二维码）/ Wi-Fi 热点** 统一管理连接、统计流量与智能分流，并内置**代理断网自动切直连兜底**与 **AI Agent Skill（不会配置可直接交给 AI 帮你完成）**。设备端无需安装本项目。
 
-**[下载最新版](https://github.com/Tght1211/lan-proxy-gateway/releases/latest) · [跟着图文手册开始](docs/user-guide.md) · [安装包怎么选](docs/download.md) · [English](README_EN.md)**
+**[下载最新版](https://github.com/Tght1211/lan-proxy-gateway/releases/latest) · [跟着图文手册开始](docs/user-guide.md) · [安装包怎么选](docs/download.md) · [交给 AI 自动配置 (Skill)](docs/agent-skill.md) · [English](README_EN.md)**
 
 ![真实运行界面：设备经过接入方式、分流规则和代理或直连出口访问互联网](docs/images/manual/01-overview.png)
 
@@ -28,12 +28,14 @@ Mac 只有 Wi-Fi、暂时没有网线？先用 [HTTP 代理方式](docs/user-gui
 | 你的设备 / 用途 | 下载这个 | 如何使用 |
 |---|---|---|
 | **Mac，第一次使用（推荐）** | **`LANProxyGateway-v版本号-macos-universal.dmg`** | macOS 13+；M 系列与 Intel 通用，打开后拖入“应用程序” |
-| Linux 电脑，Intel / AMD 64 位 CPU | `gateway-linux-amd64.tar.gz` | 命令行版本，见 [Linux 安装](docs/download.md#linux) |
-| Linux 电脑，ARM 64 位系统 | `gateway-linux-arm64.tar.gz` | 命令行版本，先用 `uname -m` 确认架构 |
+| Mac 仅命令行（M 系列 / Intel） | `gateway-darwin-arm64.tar.gz` / `gateway-darwin-amd64.tar.gz` | 全功能 CLI 核心，无图形界面 |
+| Linux 电脑，Intel / AMD 64 位 CPU | `gateway-linux-amd64.tar.gz` | 全功能 Linux CLI，见 [Linux 安装](docs/download.md#linux) |
+| Linux 电脑，ARM 64 位系统 | `gateway-linux-arm64.tar.gz` | 全功能 Linux CLI，先用 `uname -m` 确认架构 |
+| **不想手动配？交给 AI Agent** | **`lan-proxy-gateway-skill.zip`** | 官方 Agent Skill，装入你的 AI Agent 后直接对话诊断与配置，见 [Agent Skill](docs/agent-skill.md) |
 | 手机、平板、PS5、Switch、Apple TV、电视 | **不用下载安装包** | 连接已配置好的网关网络 |
 | Windows 电脑作为网关主机 | 暂无安装包 | 当前不支持 Windows 宿主 |
 
-Mac 用户下载 DMG 就够了。`gateway-darwin-*` 是给命令行用户的；`skill.zip` 是可选的 AI Agent 扩展；`Source code` 是源代码。更多附件见 [完整对照表](docs/download.md)。
+Mac 用户下载 DMG 就够了（内置核心，亦可在 App 内一键安装 `/usr/local/bin/gateway` CLI 与导出最新 Skill）；`Source code` 是源代码。更多附件见 [完整对照表](docs/download.md)。
 
 ## 第二步：按顺序接通第一台设备
 
@@ -52,17 +54,21 @@ Mac 用户下载 DMG 就够了。`gateway-darwin-*` 是给命令行用户的；`
 
 | 你想做的事 | 在哪里操作 |
 |---|---|
-| 看谁在联网、用了多少代理流量 | 网络总览；设备接入中点击设备 |
-| 让某台设备走直连或代理 | 设备详情中的设备策略 |
-| 让某个网站走代理、直连或拒绝 | 配置规则 → 分流规则 |
-| 自动记录直连失败、代理可达的网站 | 配置规则 → 自学习，或流量记录 → 自动学习 |
-| 排查某个网站打不开 | 流量记录按设备、域名、结果筛选 |
-| 更新软件、设置开机自启 | 设置 → 版本与更新 / 通用 |
+| 看谁在联网、实时网速、流量构成与健康度 | 网络总览（Bento 卡片 + 蓝图拓扑 + 顶栏网速/延迟胶囊，`⌘1–⌘5` 快速切页） |
+| 手机扫码配 PAC 或给 PS5/Switch 查参数 | 设备接入（3 模式对比、PS5/Switch/手机分步指引、PAC 二维码） |
+| 让某台设备走直连、代理或拒绝 | 设备接入列表**行内一键切换策略**，或点进设备详情 |
+| 设置上游代理断线时不断网 / 防泄漏 | 网络总览状态条或 **设置 → 功能与接入 → 代理故障兜底策略**（CLI：`gateway egress fail-action`） |
+| 让某个网站走代理、直连或拒绝 | 配置规则 → 分流规则，或在流量记录中右键单域名快捷设置 |
+| 自动学习并批量采纳/撤销域名规则 | 配置规则 → 自学习（支持本页一键采纳/撤销/恢复） |
+| 排查连接失败、查延迟与 NAT 类型 | 流量记录（暂停刷新 + 首响应 ms + 失败原因）；**设置 → 网络诊断**（组件监控 + NAT 检测 + 一键复制诊断报告） |
+| 切换主题、查看分级日志、导出 AI Skill | **设置 → 外观与通用**（含「深海极光」等 5 套主题）/ **实时日志**（`WARN/ERROR` 筛选）/ **CLI 与 Agent** |
 
 [完整使用手册](docs/user-guide.md) 包含其他接入方式、规则管理、更新、停止与恢复网络；[常见问题](docs/faq.md) 按症状排查。
 
 ## 使用前知道这些就够了
 
+- **防断网保护**：上游代理异常时，默认按 `direct` 策略自动切换全路径直连兜底并在恢复后自动切回（也可改为 `reject` 防泄漏）。
+- **Apple Silicon 旁路由与 IPv6 共存**：`v4.6.0+` 在 macOS 透明网关模式下自动管理 `hwcksum_rx` 校验和并自动感知局域网 IP 变化；**无需关闭路由器 IPv6 桥接**，PS5 等设备可同时解锁 IPv4 流媒体并保留公网 IPv6 Remote Play。
 - Mac / Linux 主机及上游代理要保持运行。退出 App 窗口不等于停止后台核心。
 - Wi-Fi 热点和静态网关是两种不同的透明接入模式，切换会影响现有设备；HTTP / PAC 可同时开启。
 - 主要代理 IPv4 TCP。HTTP / PAC 只覆盖遵循代理设置的应用；游戏、语音等 UDP 不提供通用代理，不能保证改变 NAT 类型或改善联机延迟。

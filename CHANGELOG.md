@@ -1,5 +1,11 @@
 # Changelog
 
+## v4.6.1 - 2026-12-05
+
+- 同步升级内置与导出的官方 Agent Skill（`SKILL.md`、`references/commands.md`、`scripts/gateway_inspect.py`）：补充新手全流程引导、`gateway egress fail-action`、Apple Silicon `hwcksum_rx` 与 PS5/IPv6 排障，并在只读快照脚本中新增有界的 `egress_health` 与 `components` 监控输出。
+- 同步更新全平台（macOS / Linux）CLI 命令参考、中英文 README、App 功能参考、Agent Skill 说明与 PS5 静态网关指南。
+- 完整变更与升级说明见 [v4.6.1 发布说明](docs/releases/v4.6.1.md)。
+
 ## v4.6.0 - 2026-12-05
 
 - 修复 Apple Silicon macOS 透明旁路由（PF `rdr`）下的 TCP 校验和丢包问题，启用时自动管理 `hwcksum_rx` 并在停止时安全恢复。

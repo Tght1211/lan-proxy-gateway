@@ -15,7 +15,18 @@ Prefer the exact `gateway` executable supplied by the user or the app's installa
 
 1. Inspect `gateway agent snapshot`. Prefer `python3 <skill-dir>/scripts/gateway_inspect.py --gateway <exact-executable>` to capture it locally and return a bounded summary instead of thousands of rules. It requires Python 3 (standard library only). Without Python, capture and filter JSON using the agent's tools before displaying it. The snapshot returns configuration status plus live telemetry, without proxy passwords. `runtime_error` means telemetry was unavailable; it is not evidence of an empty connection history.
 2. On older versions without this command, use `gateway status --json`, then read `http://127.0.0.1:<ports.api>/api/stats` with environment proxies disabled. Read the port from status, not a hardcoded default. Current management APIs require the separate Bearer token in `api-token` beside `status.config_file`; the CLI handles it automatically. Never print the token, place it in process arguments, or reuse LAN proxy credentials for management. Do not weaken authentication to make an old script work.
-3. Identify the actual failing layer: client configuration, LAN HTTP listener, routing decision, upstream VPN proxy, or external tunnel. Compare like-for-like requests and destinations; a successful local request does not prove the phone's Wi-Fi or app is working.
+3. Identify the actual failing layer: client configuration, LAN HTTP listener, routing decision, upstream VPN proxy, proxy failover state (`runtime.egress_health.proxy_down`), component health (`runtime.components`), macOS transparent checksum offloading (`hwcksum_rx` on Apple Silicon), or external tunnel. Compare like-for-like requests and destinations; a successful local request does not prove the phone's Wi-Fi or app is working.
+
+## Guided onboarding for beginners (macOS & Linux)
+
+Many users invoke this skill directly instead of manually learning every gateway flag. When helping a user set up from scratch:
+1. Detect host OS (`macOS` or `Linux`) and locate the exact `gateway` binary (`--version`, `status --json`).
+2. Confirm their existing upstream HTTP/SOCKS5 proxy is running (never invent a port or provide proxy subscriptions).
+3. Help them choose ONE appropriate access mode for their network and device:
+   - **HTTP / PAC proxy** (zero outage risk on Mac/Linux sleep; best for phones/laptops/browsers; PAC QR code available in macOS App).
+   - **Static transparent gateway** (covers all IPv4 TCP apps and consoles like PS5 / Switch / Apple TV; requires static IP/gateway/DNS on the client; **preserves router public IPv6** such as PS5 Remote Play — never ask the user to disable router IPv6 bridge unless they explicitly request IPv6 blocking).
+   - **macOS Wi-Fi hotspot** (best when Mac uses Ethernet uplink and shares Wi-Fi via macOS Internet Sharing).
+4. Configure egress (`gateway egress proxy ...`) and proxy outage failover (`gateway egress fail-action --action direct|reject|keep-proxy`), then verify with a fresh snapshot and an actual client connection.
 
 Read [references/commands.md](references/commands.md) for exact commands, mutation semantics, verification and rollback.
 
@@ -28,10 +39,17 @@ Read [references/commands.md](references/commands.md) for exact commands, mutati
 - Do not print/read complete `gateway.yaml` files merely for diagnosis; they may contain passwords. Do not put credentials in shell arguments, exported skills, prompts or logs. HTTP proxy credentials enter the setter through stdin. Omit `password` to retain an existing password.
 - Manual HTTP proxy sharing supports HTTP and HTTPS CONNECT for clients that honor proxy settings. PAC is served at `/proxy.pac` on the same listener, without credentials; it selects this HTTP proxy and leaves routing decisions to the gateway. PAC requires client support and does not guarantee app-wide proxy coverage. Arbitrary UDP traffic cannot use this TCP HTTP listener. A TCP tunnel may map an already-authorized external endpoint to it; tunnel health is independent of gateway health.
 - After a change, re-read status and live telemetry and test the affected path. Report what was observed and what could not be verified. If validation fails, revert the specific change when safe; do not retry disruptive changes indefinitely or silently switch to direct routing.
+- **Proxy outage failover (`v4.6.0+`)**: Upstream outages are controlled by `proxy_fail_action` (`direct` = automatic direct failover across transparent TCP, explicit HTTP/PAC, and matched/learned rules to keep devices online; `reject` = fail-closed anti-leak; `keep-proxy` = wait for upstream recovery). Inspect `status.proxy_fail_action` and `runtime.egress_health.proxy_down` before assuming routing rules are broken.
+- **Apple Silicon macOS transparent gateway (`v4.6.0+`)**: When PF transparent TCP redirect is active on macOS, `v4.6.0+` automatically sets `net.link.generic.system.hwcksum_rx=0` and restores `=1` on stop via `runtime.state`, preventing PF `CLOSED:SYN_SENT` checksum drops on Apple Silicon Wi-Fi NICs. It also refreshes live LAN IP on enable and auto-reconciles PF rules on LAN IP drift. If a static-gateway client (e.g. PS5) works on HTTP/PAC but fails on transparent gateway, check core version (`>= v4.6.0`) and `sysctl net.link.generic.system.hwcksum_rx` first.
 
 ## Current application layout
 
-The network overview scrolls through summary, topology and exit cards; exits no longer have a separate sidebar menu. Global stability summarizes observed exit health, not every route of every client. The core has one configured proxy upstream, not an arbitrary pool of proxy exits. Proxy/direct quarterly totals are recorded gateway traffic, not all device traffic. Learning records have status tabs, service/route/scope filters, search and 50-row pages. External Skill export is under **设置 → CLI 与 Agent**. Use the CLI/API for control instead of depending on old menu positions.
+In `v4.6.0`, the macOS app uses a Bento dashboard layout across 5 sidebar sections (`⌘1–⌘5`, `⌘R` refresh) with a brand header, live throughput & exit latency pills in the top bar, a sidebar footer gateway card (copy IP + quick restart/stop), and a top failover/crash alert banner when `proxy_down` or component crashes occur:
+- **网络总览**: 4 Bento KPI cards (active devices, real-time throughput sparkline, quarterly proxy/direct split, 5-minute exit health), runtime status strip (public exit IP, component pills, one-click PAC copy, failover policy menu), blueprint traffic topology, and accent exit cards (`代理出口` / `本机直连` / `拒绝规则`).
+- **配置规则**: Single all/proxy/direct/reject filter rule editor + full-height **自学习** view with collapsible settings and per-page batch accept/undo/restore.
+- **设备接入**: 3-mode comparison strip (`静态透明网关` / `PAC & HTTP 代理` / `Wi-Fi 热点`), static gateway template with PS5 (with public IPv6 note) / Switch / iPhone / Android / Apple TV step guides, native CoreImage PAC QR code, and inline per-device policy switchers on the device list.
+- **流量记录**: Pause-refresh toggle, timestamp and color-coded first-response latency (`ms`) columns, inline failure reasons, colored `PROXY/DIRECT/REJECT` pills, and right-click copy/routing actions.
+- **设置**: 6 tabs — **功能与接入** (includes proxy failover policy + HTTP/PAC settings), **网络诊断** (health check tiles, component crash list, failover/failure history, NAT/UPnP/Double-NAT diagnosis, one-click diagnostic report copy), **外观与通用** (includes `石墨深色` / `深海极光` / `经典浅色` / `海雾蓝` / `暖沙米` themes), **版本与更新**, **CLI 与 Agent** (Skill export), and full-height **实时日志** (`ALL / WARN+ / ERROR` level filters + copy visible logs). Use the CLI/API for control instead of depending on old menu positions.
 
 When available, `runtime.exit_health` contains independent probe summaries by exit: direct probes `www.baidu.com:80` through the host network every 10 seconds even in proxy mode, while the selected proxy probes its own target. `runtime.health` remains the selected/default exit's legacy summary. Never treat proxy results as direct results, or a response from one probe site as proof that every website or device works. Older cores may omit `exit_health`; mark independent results unavailable instead of assuming failure.
 
@@ -45,3 +63,5 @@ The revised rule editor uses a single all/proxy/direct/reject filter instead of 
 - “Inspect service health, then restart the core if that is necessary to restore it.”
 - “Classify these thousands of learning records by service and distinguish saved proxy rules from retained direct rules.”
 - “Pause learning for this exact host without blocking its traffic.”
+- “Configure the gateway so my devices automatically fail over to direct internet when my local proxy stops, instead of losing internet.”
+- “Help me set up my PS5 via static transparent gateway so YouTube works while keeping my router's public IPv6 Remote Play intact.”

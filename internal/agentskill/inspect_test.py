@@ -30,6 +30,33 @@ class InspectTests(unittest.TestCase):
         self.assertEqual(set(result["exit_health"]), {"proxy", "direct"})
         self.assertNotIn("exit_health", inspection.bounded_snapshot({"runtime": {}})["runtime"])
 
+    def test_egress_health_and_components_are_bounded(self):
+        actions = [{"at": f"2026-12-05T00:00:0{i}Z", "text": f"event-{i}", "extra": "drop"} for i in range(8)]
+        runtime = {
+            "egress_health": {
+                "proxy_down": True,
+                "since": "2026-12-05T00:00:00Z",
+                "actions": actions,
+                "alerts": ["a1", "a2"],
+                "failure_stats": [{"host": "example.com"}] * 3,
+            },
+            "components": [
+                {"name": "relay", "running": True, "crashes": 0, "extra": "drop"},
+                {"name": "http-proxy", "running": False, "crashes": 2},
+            ],
+        }
+        result = inspection.bounded_snapshot({"runtime": runtime})["runtime"]
+        eh = result["egress_health"]
+        self.assertTrue(eh["proxy_down"])
+        self.assertEqual(len(eh["recent_actions"]), 5)
+        self.assertEqual(eh["recent_actions"][-1]["text"], "event-7")
+        self.assertNotIn("extra", eh["recent_actions"][0])
+        self.assertEqual(eh["alert_count"], 2)
+        self.assertEqual(eh["failure_stat_count"], 3)
+        self.assertEqual(len(result["components"]), 2)
+        self.assertEqual(result["components"][1], {"name": "http-proxy", "running": False, "crashes": 2})
+        self.assertNotIn("extra", result["components"][0])
+
     def test_ten_thousand_rules_are_bounded_without_losing_records(self):
         rules = [{"type": "domain", "value": f"domain-{number:05d}.test", "action": "proxy",
                   "group": "自动学习 · Google", "learned": True} for number in range(10_000)]

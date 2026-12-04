@@ -2,16 +2,17 @@
 
 [文档目录](README.md) · [CLI 安装](download.md#linux) · [图文手册](user-guide.md)
 
-Mac App 用户无需执行这些命令。示例端口和地址应替换为自己的配置；下面需要管理员权限的命令会修改服务或网络状态。
+Mac App 用户无需执行这些命令；Linux（`amd64` / `arm64`）与 macOS CLI 共用同一套核心命令。示例端口和地址应替换为自己的配置；下面需要管理员权限的命令会修改服务或网络状态。
 
-## 查看状态
+## 查看状态与诊断快照
 
 ```bash
 gateway --version
 gateway status
 gateway status --json
+gateway agent snapshot           # 输出完整配置（不含密码）与实时运行遥测 JSON
 gateway service status
-gateway hotspot status
+gateway hotspot status           # 仅 macOS
 ```
 
 状态包含配置路径；日志路径以实际状态为准。`gateway status` 给出的候选设备 IP 不保证未占用，子网掩码应按实际网络填写。`hotspot status` 是 macOS 热点检测，不会替你开启系统互联网共享。
@@ -28,15 +29,20 @@ sudo gateway stop
 
 App 和 CLI 连接同一个后台核心。退出界面或终端菜单不等于停止核心；停用前先为设备 [恢复网络](user-guide.md#stop)。`sudo gateway` 不带参数会进入简易控制面板。
 
-## 只配置设备流量出口
+## 只配置设备流量出口与故障兜底
 
 ```bash
 gateway egress proxy --type http --host 127.0.0.1 --port 7897
 gateway egress proxy --type socks5 --host 127.0.0.1 --port 7897
 gateway egress direct
+
+# 配置上游代理故障时的全局兜底策略（v4.6.0+，保存后热加载）
+gateway egress fail-action --action direct      # 默认：自动切直连，避免局域网设备断网
+gateway egress fail-action --action reject      # 拒绝连接，防止直连泄漏（fail-closed）
+gateway egress fail-action --action keep-proxy  # 保持走代理等待恢复，不自动回退
 ```
 
-选择与上游对应的一种协议即可。这些命令保留 Mac 的系统代理和 DNS；上游软件必须已经运行。配置保存后需要通过实际新连接验证。
+选择与上游对应的一种协议即可。这些命令保留 Mac 的系统代理和 DNS；上游软件必须已经运行。`fail-action` 统一作用于透明 TCP、显式 HTTP / PAC 以及已匹配/自学习规则；上游代理恢复后自动回切。配置保存后可通过 `gateway status --json`（检查 `proxy_fail_action`）与实际新连接验证。
 
 ## macOS 热点模式
 
@@ -72,6 +78,28 @@ gateway routing list --json
 写入使用 `gateway routing set --rules-json '<完整规则数组>'`。**这是替换整份规则，不是追加一条。** 先读取、保留其他规则与原顺序，再构造完整数组；不要把单条示例当成可直接执行的追加命令。新手用 App 的“配置规则 → 添加 → 查看变更 → 应用规则”更容易检查影响。
 
 类型为 `src-ip`、`domain`、`domain-suffix`、`ip-cidr`；动作是 `proxy`、`direct`、`reject`。设备策略优先，同类规则按全局顺序首次命中。
+
+## 自动学习与导出 Agent Skill
+
+```bash
+# 自学习操作（需要核心运行中）
+gateway learning accept example.com
+gateway learning ignore example.com
+gateway learning restore example.com
+gateway learning undo example.com
+gateway learning configure '<完整学习设置 JSON>'
+
+# 导出官方外部 AI Agent Skill 压缩包（全平台通用）
+gateway skill export --output ./lan-proxy-gateway-skill.zip
+```
+
+详细 JSON 字段与安全约束见 [Agent 命令参考](../internal/agentskill/content/lan-proxy-gateway/references/commands.md)。
+
+## 全平台差异说明（macOS 与 Linux）
+
+- **全平台共用**：`install`、`start` / `stop` / `restart`、`status`、`agent snapshot`、`egress`（含 `fail-action`）、`routing`、`http-proxy`、`learning`、`skill export`、`service`、`update`。
+- **macOS 特性**：使用 `launchd` 开机自启；独有 `hotspot` 热点接管与 `system-proxy` 命令；`v4.6.0+` 启用静态透明旁路由时自动处理 Apple Silicon `net.link.generic.system.hwcksum_rx` 校验和并在停止时恢复，且自动感知局域网 IP 漂移。
+- **Linux 特性**：使用 `systemd` 开机自启与 `iptables` 透明转发，无 `hotspot` / `system-proxy` 命令。
 
 ## 系统服务
 

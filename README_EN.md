@@ -5,9 +5,9 @@
 
 **Share an existing proxy on your computer with phones, TVs, and game consoles.**
 
-Configure your upstream in the Mac app, connect a device to the Mac's Wi-Fi hotspot, and manage routing and traffic in one place. Client devices do not install this project.
+Run the redesigned macOS desktop console (or the cross-platform macOS / Linux CLI), point it at your existing upstream proxy, and share via **Static Transparent Gateway, HTTP/PAC (with QR code), or macOS Wi-Fi Hotspot** — with built-in **end-to-end proxy outage failover**, diagnostics, and an official **AI Agent Skill** so beginners can let their AI agent handle setup and troubleshooting. Client devices do not install this project.
 
-**[Download](https://github.com/Tght1211/lan-proxy-gateway/releases/latest) · [Illustrated manual (Chinese)](docs/user-guide.md) · [中文](README.md)**
+**[Download](https://github.com/Tght1211/lan-proxy-gateway/releases/latest) · [Illustrated manual (Chinese)](docs/user-guide.md) · [AI Agent Skill](docs/agent-skill.md) · [CLI Reference](docs/commands.md) · [中文](README.md)**
 
 ![Live network overview showing devices, access methods, rules, and exits](docs/images/manual/01-overview.png)
 
@@ -24,8 +24,10 @@ Open the latest Release and expand **Assets**. Choose for the **computer running
 | Device / purpose | Download | Installation |
 |---|---|---|
 | **Mac, graphical app (recommended)** | **`LANProxyGateway-vVERSION-macos-universal.dmg`** | macOS 13+; both Apple Silicon and Intel. Drag the app into Applications |
-| Linux, Intel / AMD 64-bit | `gateway-linux-amd64.tar.gz` | CLI; see the [installation guide](docs/download.md#linux) |
-| Linux, ARM 64-bit | `gateway-linux-arm64.tar.gz` | CLI; verify the OS architecture with `uname -m` |
+| Mac CLI only (Apple Silicon / Intel) | `gateway-darwin-arm64.tar.gz` / `gateway-darwin-amd64.tar.gz` | Full CLI core without GUI |
+| Linux, Intel / AMD 64-bit | `gateway-linux-amd64.tar.gz` | Full Linux CLI; see the [installation guide](docs/download.md#linux) |
+| Linux, ARM 64-bit | `gateway-linux-arm64.tar.gz` | Full Linux CLI; verify the OS architecture with `uname -m` |
+| **AI Agent Skill (beginner-friendly)** | **`lan-proxy-gateway-skill.zip`** | Install into your AI agent for conversational setup, routing & diagnostics; see [Agent Skill](docs/agent-skill.md) |
 | Phone, tablet, PS5, Switch, Apple TV, TV | **No download** | Connect to the configured gateway network |
 | Windows as the gateway host | Not available | Windows hosting is currently unsupported |
 
@@ -62,12 +64,18 @@ The HTTP listener defaults to port **17894**. It is separate from the **upstream
 
 ## After setup
 
-Use Overview for health and usage, Device Access for individual devices, Connections for actual routing/results, Rules for domain/device policies and automatic learning, and Settings for startup, updates, logs, CLI and Agent Skill.
+- **Overview (`⌘1`)**: Bento KPI cards (active devices, real-time throughput sparkline, proxy/direct split, 5-min exit health), live top-bar speed/latency pills, blueprint traffic topology, one-click PAC copy, and proxy failover policy menu.
+- **Rules (`⌘2`)**: Rule editor with diff/merge + full-height Automatic Learning with batch accept/undo/restore.
+- **Device Access (`⌘3`)**: 3-mode comparison, PS5/Switch/iOS/Android/Apple TV step guides, CoreImage PAC QR code, and inline per-device policy switchers.
+- **Connections (`⌘4`)**: Pause-refresh freeze, timestamp & first-response latency (`ms`), inline failure reasons, colored `PROXY/DIRECT/REJECT` pills, and right-click routing/copy shortcuts.
+- **Settings (`⌘5`)**: Proxy failover & HTTP/PAC settings, built-in **Diagnostics Center** (component health, failover timeline, NAT/UPnP/Double-NAT check, one-click diagnostic report), 5 themes including **Midnight**, Updates, CLI & Agent Skill export, and full-height filtered **Live Logs**.
 
 [Daily management](docs/user-guide.md#daily) · [Update app and core](docs/user-guide.md#update) · [Stop and restore networking](docs/user-guide.md#stop) · [Troubleshooting](docs/faq.md)
 
 ## Scope
 
+- **End-to-end outage failover (`v4.6.0+`)**: Configure `gateway egress fail-action --action direct|reject|keep-proxy` (default `direct` keeps all devices online across transparent TCP and HTTP/PAC if your upstream stops, recovering automatically when it returns).
+- **Apple Silicon PF fix & IPv6 coexistence (`v4.6.0+`)**: On macOS transparent gateway mode, the core automatically manages `hwcksum_rx` and reconciles LAN IP drift. You do **not** need to turn off router IPv6 bridge — consoles like PS5 keep public IPv6 Remote Play while IPv4 streaming routes transparently.
 - One HTTP/SOCKS5 upstream. Keep the upstream software running; node selection belongs there.
 - Primarily IPv4 TCP. HTTP/PAC only handles applications that honor proxy settings. No general UDP proxy or guaranteed NAT/latency improvement for games.
 - Hotspot and static gateway are alternate transparent access modes; changing modes affects existing clients. HTTP/PAC can run alongside either.

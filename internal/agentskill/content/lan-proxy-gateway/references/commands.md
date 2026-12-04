@@ -28,7 +28,7 @@ For detailed telemetry, use GET `/api/stats` on `127.0.0.1:<status.ports.api>`, 
 
 Current management requests require `Authorization: Bearer <token>`. The rotating `api-token` file beside `status.config_file` has owner-only permissions; CLI clients read it automatically. Prefer the CLI. If direct API access is needed, load only that token into an HTTP client's memory, disable proxies and redirects to other origins, and never print/log it or put the header in shell arguments. An unauthenticated curl request returning 401 is not evidence that the gateway is down. LAN Basic proxy credentials and management Bearer credentials are separate.
 
-Useful fields: `relay.active`, `relay.recent`, `relay.ingress`, `relay.devices`, `egress_health`, `components`, and `health`. `ingress: http-proxy` identifies explicit HTTP clients; `via_proxy` identifies the chosen upstream route, a different concept. Old cores may omit ingress. Tunnel traffic can appear under the tunnel client's source IP, not the remote phone's real IP.
+Useful fields: `relay.active`, `relay.recent`, `relay.ingress`, `relay.devices`, `egress_health` (`proxy_down`, `since`, `actions`, `alerts`, `failure_stats`), `components` (`name`, `running`, `crashes`), `exit_health`, and `health`. `ingress: http-proxy` identifies explicit HTTP clients; `via_proxy` identifies the chosen upstream route, a different concept. Old cores may omit ingress. Tunnel traffic can appear under the tunnel client's source IP, not the remote phone's real IP. When `egress_health.proxy_down` is true, check `status.proxy_fail_action` and `egress_health.actions` before debugging individual domain rules.
 
 ## Routing / device policy
 
@@ -72,6 +72,16 @@ Lifecycle operations can require OS administrator authorization. Report an OS de
 
 For a gateway-only egress change, use `gateway egress proxy --type socks5 --host 127.0.0.1 --port <actual-upstream-port>` or `gateway egress direct`. These preserve Mac system proxy and DNS settings. Inspect current values and command help first; do not assume the example type or port matches the user's VPN.
 
+To configure global upstream-proxy outage behavior (`v4.6.0+`, hot-reloaded without restart):
+
+```text
+gateway egress fail-action --action direct      # default: fail over all traffic to direct so devices stay online
+gateway egress fail-action --action reject      # fail-closed: reject proxied traffic to prevent direct leaks
+gateway egress fail-action --action keep-proxy  # keep attempting proxy until upstream recovers
+```
+
+Verify `status.proxy_fail_action` after changing. When `proxy_down` triggers, `v4.6.0+` applies this policy uniformly across transparent TCP, explicit HTTP/PAC, and matched/learned rules, and automatically recovers when end-to-end proxy probes succeed again.
+
 `gateway system-proxy on --type http --host 127.0.0.1 --port <upstream-port>` changes both the host system proxy and gateway egress on macOS. `system-proxy off` also changes host proxy settings. Do not use these for a gateway-only change unless the user authorized both effects. The upstream VPN's local proxy port differs from the LAN sharing port; pointing the gateway's upstream at its own LAN listener creates a loop.
 
 ## Export
@@ -111,6 +121,13 @@ These are user-authorized mutations, not actions inferred from telemetry. They r
 `gateway hotspot status` is read-only. `gateway hotspot enable`, `disable`, and `use-lan` save gateway access settings and require a core restart to apply. They do not turn macOS Internet Sharing on/off. `enable` requires an available sharing interface and enables gateway DNS (port 53 moves to the internal default); preserve/inspect this effect. `disable` stops hotspot takeover while retaining system sharing. `use-lan` returns to manual gateway access. A manual gateway client uses gateway/DNS settings; an HTTP/PAC client uses the explicit listener instead. Do not require all HTTP clients to change their default gateway or DNS.
 
 The overview's exit cards replace the old separate exit menu. Global stability summarizes direct/proxy observations and upstream probes, not multiple independently configured proxy nodes; only one upstream is configured. Use per-exit observations and `health`/`egress_health` separately when identifying a failing route. Saved proxy egress does not prove the upstream is reachable.
+
+## Cross-platform CLI & common troubleshooting (`v4.6.0+`)
+
+- **macOS (Apple Silicon) transparent gateway TCP drops**: `v4.6.0+` automatically sets `net.link.generic.system.hwcksum_rx=0` while PF transparent TCP redirect is active and restores `=1` on `stop` / cleanup via `runtime.state`. If an older core is running and static-gateway clients (such as PS5) stall at `CLOSED:SYN_SENT` while HTTP/PAC works, upgrade and restart the core first.
+- **macOS LAN IP drift**: `v4.6.0+` refreshes the active LAN interface/IP in `Enable()` and reconciles PF rules every 10 seconds if the Mac's LAN IP changes. Still verify the client's configured static gateway matches `status.gateway.LocalIP`.
+- **PS5 / consoles with public IPv6**: Transparent gateway proxies IPv4 TCP without requiring the router's IPv6 bridge to be disabled. Set PS5 IPv4 to manual (`gateway = Mac LAN IP`, `primary DNS = Mac LAN IP`, `secondary DNS = 0.0.0.0`, `proxy = Do Not Use`) so streaming apps like YouTube route cleanly while public IPv6 Remote Play continues working.
+- **Linux CLI hosts**: All core commands (`gateway install`, `start/restart/stop`, `status --json`, `agent snapshot`, `egress proxy/direct/fail-action`, `routing list/set`, `http-proxy set`, `learning ...`, `service install/status/uninstall`, `update`) work identically on Linux `amd64` and `arm64` (using `systemd` for background service). Note that `gateway hotspot` and `gateway system-proxy` are macOS-specific.
 
 ## Usage history
 

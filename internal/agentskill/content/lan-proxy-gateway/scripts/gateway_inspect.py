@@ -88,6 +88,20 @@ def bounded_snapshot(snapshot, *, view="summary", state="saved", service="", act
             exit_name: pick_fields(runtime["exit_health"][exit_name], ("target", "checked_at", "healthy", "latency_ms", "jitter_ms", "availability", "fail_count"))
             for exit_name in ("proxy", "direct") if isinstance(runtime["exit_health"].get(exit_name), dict)
         }
+    if isinstance(runtime.get("egress_health"), dict):
+        eh = runtime["egress_health"]
+        actions = eh.get("actions") if isinstance(eh.get("actions"), list) else []
+        output["runtime"]["egress_health"] = {
+            **pick_fields(eh, ("proxy_down", "since")),
+            "recent_actions": [pick_fields(item, ("at", "text")) for item in actions[-5:] if isinstance(item, dict)],
+            "alert_count": len(eh.get("alerts") or []),
+            "failure_stat_count": len(eh.get("failure_stats") or []),
+        }
+    if isinstance(runtime.get("components"), list):
+        output["runtime"]["components"] = [
+            pick_fields(comp, ("name", "running", "crashes"))
+            for comp in runtime["components"][:16] if isinstance(comp, dict)
+        ]
     records = learning_records(runtime)
     output["learning"] = learning_summary(runtime, records)
     if view != "learning" or records is None:

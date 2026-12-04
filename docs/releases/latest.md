@@ -1,43 +1,27 @@
-# v4.6.0 — 桌面控制台视觉重构、端到端断网保护与 Apple Silicon 旁路由修复
+# v4.6.1 — 配套 Agent Skill、全平台 CLI 参考与中英文文档同步
 
 发布于 2026-12-05。
 
-本次更新包含**核心稳定性大升级**与 **macOS 桌面端全面视觉与交互重构**：修复 Apple Silicon Mac 在透明旁路由（PF 重定向）下导致的 TCP 校验和丢包问题，补全端到端代理熔断自动切直连与自愈能力，并将整个 macOS App 升级为 Bento 卡片式现代化网络控制台。
+本次更新基于 v4.6.0 运行代码，全面同步**官方内置与导出的 AI Agent Skill**、**全平台（macOS / Linux）CLI 命令参考**及**中英文 README / 设备指南**，确保直接通过 AI Agent 接管配置与排障的新手用户也能获得与最新核心和桌面端完全一致的能力。
 
-## 核心稳定性与网络修复
+## 本次更新
 
-- **Apple Silicon 旁路由 TCP 校验和修复**：在 macOS 启用透明 TCP 重定向时自动关闭 `net.link.generic.system.hwcksum_rx`，并在停止或清理防火墙规则时按 `runtime.state` 精确恢复，解决 Apple Silicon Wi-Fi 网卡在 PF `rdr` 场景下出现的 `CLOSED:SYN_SENT` / 校验和丢包问题（实测 PS5 透明旁路由流畅播放 YouTube 且可同时保留路由器公网 IPv6 Remote Play）。
-- **端到端代理健康监测与全路径直连兜底**：增强代理健康探测与熔断逻辑，当上游代理不可用时，所有透明 TCP、显式 HTTP / PAC 以及已匹配/自学习规则均按兜底策略切换（支持 `direct` 自动切直连不断网、`reject` 拒绝防直连泄漏、`keep-proxy` 保持代理），代理恢复后自动回切。
-- **局域网 IP 漂移自动感知与修复**：`Gateway.Enable()` 启动时强制刷新本机实时网卡与局域网 IP，后台 `watchConfig` 每 10 秒监测 IP 漂移并自动更新 PF 规则，避免路由器重新分配地址后透明转发失效。
-- **新增兜底策略 CLI 命令**：新增 `gateway egress fail-action --action direct|reject|keep-proxy`，支持命令行与桌面端热更新。
-
-## macOS 桌面控制台全面重塑
-
-- **全新视觉层级与内置主题**：重塑深色（`石墨深色`）与浅色表面层次，增加顶部高光描边、主卡发光色条与环境投影，并新增内置主题 **「深海极光（Midnight）」**。
-- **侧边栏、顶栏与菜单栏升级**：
-  - 侧边栏新增渐变品牌徽标、版本与模式标签、左侧高亮指示条、活跃设备 / 待确认规则 / 异常红点徽章，以及带**一键复制 IP / 快捷重启 / 停止**的底部实时状态卡。
-  - 顶栏修复 `...` 菜单裁切问题，新增全站可见的**实时下载/上传网速胶囊**、带实时延迟数字的出口胶囊、`⌘1–⌘5` 切页与 `⌘R` 刷新快捷键，以及代理熔断 / 子组件异常顶部高亮横幅。
-  - 系统菜单栏下拉菜单实时显示网关状态、IP、活跃设备数与代理延迟。
-- **网络总览 Bento 仪表盘 + 蓝图拓扑**：
-  - 顶部指标重构为 4 张独立 Bento KPI 卡片（在线设备、带面积渐变曲线的实时吞吐、带代理占比条的流量构成、30 格健康度条），下方状态条支持一键复制 PAC 网址与切换兜底策略。
-  - 流量航路拓扑升级为**点阵蓝图画布**与圆形图标徽章节点，优化动画帧率降低空载 CPU 占用；出口卡片新增顶部色条微光与熔断降级态展示。
-- **设备接入、流量记录与自学习交互增强**：
-  - **设备接入**：新增 3 模式对比卡，静态网关页补全子网掩码、主/备 DNS、推荐 IP 段与 **PS5（含公网 IPv6 说明）/ Switch / iPhone / Android / Apple TV** 分步引导；PAC 页新增原生 **CoreImage 二维码**与未开启时一键启用；已记录设备支持**行内一键切换策略**（默认 / 强制代理 / 强制直连 / 拒绝）。
-  - **流量记录**：新增「暂停刷新」冻结表格、时间与颜色分级首响应（ms）列、行内失败原因、彩色 `PROXY/DIRECT/REJECT` 胶囊标签与右键复制域名/详情。
-  - **自学习规则**：消除嵌套双滚动条，参数区可折叠，支持一键采纳/撤销/恢复当前页记录。
-- **内置网络诊断中心与全高实时日志**：
-  - 设置页新增 **「网络诊断」** 中心，集成 IP 转发 / 代理 / DNS / QUIC 体检卡片、子组件运行监控、熔断事件与异常聚合、**NAT 类型 / UPnP / 双重 NAT 诊断**及一键复制完整诊断报告。
-  - **「实时日志」** 改为全高铺满布局，支持 `全部 / WARN+ / ERROR` 级别筛选、行数统计与一键复制可见日志；重构 **「版本与更新」** 页为品牌主卡 + 3 列运行环境 Bento 卡。
+- **官方 Agent Skill 升级（内置于核心与 `lan-proxy-gateway-skill.zip`）**：
+  - `SKILL.md` 新增**新手端到端引导流程**（自动识别 macOS / Linux、协助选择 PAC/HTTP / 静态网关 / 热点三种模式并验证连通），同步最新的 5 页面 Bento 桌面控制台结构（顶栏实时网速/延迟、设备接入 PAC 二维码与行内策略、设置页「网络诊断」中心与分级日志）。
+  - `references/commands.md` 补全 `gateway egress fail-action --action direct|reject|keep-proxy` 命令、端到端代理熔断排查要点、Apple Silicon macOS `hwcksum_rx` 自动管理说明、PS5 透明旁路由保留公网 IPv6 Remote Play 指引，以及 Linux / macOS 全平台 CLI 差异说明。
+  - `scripts/gateway_inspect.py` 只读快照脚本新增有界的 `runtime.egress_health`（`proxy_down`、最近 5 条熔断/恢复事件、告警与失败统计数）和 `runtime.components`（核心子组件运行与崩溃状态），并补充单元测试。
+- **全平台 CLI 与设备文档同步**：
+  - 更新 [命令行参考](https://github.com/Tght1211/lan-proxy-gateway/blob/v4.6.1/docs/commands.md)，补充 `gateway egress fail-action`、`gateway agent snapshot`、`gateway learning`、`gateway skill export` 以及 macOS / Linux 全平台命令对照说明。
+  - 更新 [PS5 接入指南](https://github.com/Tght1211/lan-proxy-gateway/blob/v4.6.1/docs/ps5-setup.md)，补充静态透明网关与路由器公网 IPv6 桥接并存（YouTube 解锁 + 异地 Remote Play 同时可用）及 Apple Silicon 校验和自动修复说明。
+  - 更新中英文 README（`README.md` / `README_EN.md`）、[App 功能参考](https://github.com/Tght1211/lan-proxy-gateway/blob/v4.6.1/docs/app.md) 与 [Agent Skill 说明](https://github.com/Tght1211/lan-proxy-gateway/blob/v4.6.1/docs/agent-skill.md)。
 
 ## 升级说明
 
-- **macOS 用户**：可通过 App 内「设置 → 版本与更新」直接升级，或下载下方 `LANProxyGateway-v4.6.0-macos-universal.dmg` 覆盖安装到 `/Applications`。安装后请按提示执行「更新并重启核心」，使 Apple Silicon 校验和修复与 `egress fail-action` 命令在后台守护进程生效。
-- **CLI 用户**：替换对应平台二进制后重启后台服务即可；已有 `gateway.yaml`、分流规则、自学习记录与设备备注全部保留。
-- 本 Release 提供 macOS universal DMG、macOS / Linux 的 arm64 / amd64 CLI 与压缩包、Agent Skill ZIP 及 `SHA256SUMS`。
+- **正在使用外部 AI Agent Skill 的用户**：请从本 Release 下载最新的 `lan-proxy-gateway-skill.zip`（或在更新 App / CLI 后运行 `gateway skill export`）替换旧版 Skill 目录，即可让 AI Agent 识别 `fail-action`、`egress_health` 与组件健康状态。
+- **v4.6.0 用户**：网络数据面与 macOS 界面功能与 v4.6.0 一致；若希望核心内嵌的 `gateway skill export` 输出最新版 Skill，建议同步升级至 v4.6.1。保留全部已有配置、规则与学习记录。
 
 ## 验证范围
 
-- Go 全量竞态测试 `go test -race ./...` 全部通过（含 `SetProxyFailAction`、端到端熔断兜底、显式代理故障切换、IP 漂移检测与 Darwin 校验和恢复测试）。
-- macOS Swift 模型、导航呈现、自学习索引、快捷路由、规则合并与更新器 6 项回归测试（`./macos/test-models.sh`）全部通过。
-- Apple Silicon macOS 实机验证：透明旁路由 + HTTP/PAC 并发运行、PS5 静态网关流畅解锁 YouTube 且保留公网 IPv6 Remote Play、桌面端与后台守护进程无缝联动。
-- GitHub Actions macOS-15 发布流水线自动验证并构建全平台附件与 universal DMG。
+- Go 全量竞态测试 `go test -race ./...` 通过，含新增 `internal/agentskill/inspect_test.py` 针对 `egress_health` 与 `components` 有界裁剪的回归测试。
+- macOS Swift 模型测试（`./macos/test-models.sh`）与 `scripts/render-release-notes.py` 校验通过。
+- GitHub Actions `macos-15` 流水线自动构建全平台 CLI、universal macOS DMG、最新 `lan-proxy-gateway-skill.zip` 与 `SHA256SUMS`。

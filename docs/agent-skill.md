@@ -22,10 +22,10 @@ gateway skill export --output ./lan-proxy-gateway-skill.zip
 
 ## 控制范围
 
-- `gateway agent snapshot`：返回不含代理密码的配置与运行状态；核心未运行时仍返回配置，并明确报告 `runtime_error`。
+- `gateway agent snapshot`：返回不含代理密码的配置与运行状态（含 `egress_health` 熔断状态、`components` 子组件健康）；核心未运行时仍返回配置，并明确报告 `runtime_error`。
 - `gateway routing list/set`：按完整规则列表管理分流，Skill 要求保留其他规则与优先级。
 - `gateway learning accept/ignore/restore/undo/configure`：管理代理学习、暂停域名及学习设置；每次命令传入一个动作和一个域名或完整设置 JSON。撤销会同时暂停学习，恢复不会立即写入规则。
-- `gateway egress proxy/direct`：仅修改设备出口，不修改 Mac 系统代理和 DNS。
+- `gateway egress proxy/direct/fail-action`：修改设备出口与上游代理故障兜底策略（`direct` / `reject` / `keep-proxy`），不修改 Mac 系统代理和 DNS。
 - `gateway hotspot status/enable/disable/use-lan`：检测与配置热点接管，保存接入变更后需重启核心，系统互联网共享保持原样。
 - `gateway http-proxy set`：通过标准输入设置手动代理，保留现有认证时省略密码。
 - `gateway start/restart/stop`：遵循现有系统权限，重启会中断连接。
