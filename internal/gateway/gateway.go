@@ -19,10 +19,12 @@ import (
 
 // Gateway represents the LAN-gateway subsystem.
 type Gateway struct {
-	mu            sync.Mutex
-	hotspotStatus hotspot.Status
-	detectHotspot func() hotspot.Status
-	stopped       bool
+	mu                  sync.Mutex
+	hotspotStatus       hotspot.Status
+	detectHotspot       func() hotspot.Status
+	sharingBridgeStatus hotspot.Status
+	detectSharingBridge func() hotspot.Status
+	stopped             bool
 
 	plat      platform.Platform
 	fw        firewall.Manager
@@ -37,7 +39,12 @@ func New() *Gateway {
 
 // newForTest injects fakes.
 func newForTest(plat platform.Platform, fw firewall.Manager) *Gateway {
-	return &Gateway{plat: plat, fw: fw, detectHotspot: func() hotspot.Status { return hotspot.Status{} }}
+	return &Gateway{
+		plat:                plat,
+		fw:                  fw,
+		detectHotspot:       func() hotspot.Status { return hotspot.Status{} },
+		detectSharingBridge: func() hotspot.Status { return hotspot.Status{} },
+	}
 }
 
 // SetStatePath 让 app 层把 runtime.state 的位置交给 gateway。
@@ -53,6 +60,14 @@ func (g *Gateway) HotspotStatus() hotspot.Status {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.hotspotStatus
+}
+
+// SharingBridgeStatus returns the last observed coexisting macOS Internet
+// Sharing bridge status (e.g. Wi-Fi shared to wired Ethernet via bridge100).
+func (g *Gateway) SharingBridgeStatus() hotspot.Status {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.sharingBridgeStatus
 }
 
 // Detect populates the network info (default interface, IP, router gateway).
@@ -90,6 +105,20 @@ func (g *Gateway) Enable(fwCfg firewall.Config) error {
 	if fwCfg.GatewayIP == "" {
 		fwCfg.GatewayIP = g.info.IP
 	}
+	// Automatically co-capture any active macOS Internet Sharing bridge (e.g.
+	// Wi-Fi shared to wired Ethernet en0 via bridge100) alongside the primary LAN
+	// interface so wired-shared consoles receive full transparent gateway proxy.
+	sb := g.discoverSharingBridge()
+	g.sharingBridgeStatus = sb
+	if fwCfg.SharingBridge == nil && sb.Available && sb.Interface != "" && sb.Interface != fwCfg.Iface && sb.IP != "" && sb.CIDR != "" {
+		fwCfg.SharingBridge = &firewall.SharingBridge{
+			Interface:         sb.Interface,
+			GatewayIP:         sb.IP,
+			CIDR:              sb.CIDR,
+			CaptureInterfaces: append([]string{sb.Interface}, sb.Members...),
+		}
+		g.sharingBridgeStatus.Applied = true
+	}
 	priorForward, _ := g.plat.IPForwardEnabled()
 	existing, _ := readRuntimeState(g.statePath)
 
@@ -99,6 +128,7 @@ func (g *Gateway) Enable(fwCfg firewall.Config) error {
 
 	report, err := g.fw.Apply(fwCfg)
 	if err != nil {
+		g.sharingBridgeStatus.Applied = false
 		return fmt.Errorf("apply firewall rules: %w", err)
 	}
 
@@ -107,6 +137,7 @@ func (g *Gateway) Enable(fwCfg firewall.Config) error {
 		WeEnabledIPForward:  existing.WeEnabledIPForward || !priorForward,
 		WeEnabledPF:         existing.WeEnabledPF || report.WeEnabledPF,
 		WeDisabledHWCKSumRX: existing.WeDisabledHWCKSumRX || report.WeDisabledHWCKSumRX,
+		PreserveGlobals:     existing.PreserveGlobals || sb.Available,
 		FirewallApplied:     true,
 	}
 	_ = writeRuntimeState(g.statePath, state)
@@ -120,6 +151,7 @@ func (g *Gateway) Disable() error {
 	defer g.mu.Unlock()
 	g.stopped = true
 	g.hotspotStatus.Applied = false
+	g.sharingBridgeStatus.Applied = false
 
 	state, _ := readRuntimeState(g.statePath)
 
@@ -131,7 +163,7 @@ func (g *Gateway) Disable() error {
 	var disableErr error
 	// Internet Sharing may have started since our legacy LAN mode. Its globals
 	// must remain enabled even if this process originally enabled them.
-	preserve := state.PreserveGlobals || ((state.WeEnabledIPForward || state.WeEnabledPF) && g.discoverHotspot().Available)
+	preserve := state.PreserveGlobals || ((state.WeEnabledIPForward || state.WeEnabledPF) && (g.discoverHotspot().Available || g.discoverSharingBridge().Available))
 	if state.WeEnabledIPForward && !preserve {
 		disableErr = g.plat.DisableIPForward()
 	}

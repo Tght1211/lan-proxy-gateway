@@ -15,6 +15,13 @@ func (g *Gateway) discoverHotspot() hotspot.Status {
 	return hotspot.Detect()
 }
 
+func (g *Gateway) discoverSharingBridge() hotspot.Status {
+	if g.detectSharingBridge != nil {
+		return g.detectSharingBridge()
+	}
+	return hotspot.DetectSharingBridge()
+}
+
 // Called under g.mu. macOS owns DHCP, NAT, IP forwarding and PF enablement.
 func (g *Gateway) enableHotspot(cfg firewall.Config) error {
 	s := g.discoverHotspot()

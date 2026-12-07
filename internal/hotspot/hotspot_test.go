@@ -90,3 +90,32 @@ func TestWiFiPowerParsing(t *testing.T) {
 		}
 	}
 }
+
+func TestInspectSharingBridgeSupportsWiFiToEthernet(t *testing.T) {
+	wifiToWired := `en1: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST>
+ inet 192.168.12.100 netmask 0xffffff00 broadcast 192.168.12.255
+bridge100: flags=8a63<UP,BROADCAST,SMART,RUNNING,ALLMULTI,SIMPLEX,MULTICAST>
+ inet 192.168.2.1 netmask 0xffffff00 broadcast 192.168.2.255
+ member: en0 flags=3<LEARNING,DISCOVER>
+`
+	for _, tc := range []struct {
+		name, route, interfaces string
+		sharing, available      bool
+	}{
+		{"wifi to ethernet bridge", "interface: en1", wifiToWired, true, true},
+		{"sharing off", "interface: en1", wifiToWired, false, false},
+		{"member equals uplink rejected", "interface: en0", wifiToWired, true, false},
+		{"overlap with main lan rejected", "interface: en1", strings.ReplaceAll(wifiToWired, "192.168.2.", "192.168.12."), true, false},
+		{"ethernet to wifi bridge also detected", "interface: en0", interfaceFixture, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := InspectSharingBridge(tc.route, tc.interfaces, tc.sharing)
+			if s.Available != tc.available {
+				t.Fatalf("unexpected status: %+v", s)
+			}
+			if s.Available && (s.Interface != "bridge100" || s.IP != "192.168.2.1" || s.CIDR != "192.168.2.0/24") {
+				t.Fatalf("wrong bridge scope: %+v", s)
+			}
+		})
+	}
+}

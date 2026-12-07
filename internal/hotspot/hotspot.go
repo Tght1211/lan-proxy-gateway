@@ -155,6 +155,105 @@ func Inspect(route, hardware, interfaces string, sharing bool) Status {
 	return s
 }
 
+// InspectSharingBridge discovers any active macOS Internet Sharing bridge
+// (including Wi-Fi uplink shared to wired Ethernet such as bridge100/en0)
+// so primary LAN transparent gateway mode can co-capture sharing clients
+// alongside the main LAN interface.
+func InspectSharingBridge(route, interfaces string, sharing bool) Status {
+	s := Status{Supported: true}
+	for _, line := range strings.Split(route, "\n") {
+		if key, value, ok := strings.Cut(strings.TrimSpace(line), ":"); ok && key == "interface" {
+			s.Uplink = strings.TrimSpace(value)
+		}
+	}
+	if !sharing {
+		s.Stage = "sharing_off"
+		return s
+	}
+	type iface struct {
+		name    string
+		up      bool
+		prefix  netip.Prefix
+		members []string
+	}
+	var all []*iface
+	var current *iface
+	for _, line := range strings.Split(interfaces, "\n") {
+		if line != "" && line[0] != ' ' && line[0] != '\t' {
+			name, _, ok := strings.Cut(line, ":")
+			if !ok {
+				continue
+			}
+			current = &iface{name: name, up: strings.Contains(line, "<UP,")}
+			all = append(all, current)
+		}
+		if current == nil {
+			continue
+		}
+		f := strings.Fields(line)
+		if len(f) >= 2 && f[0] == "member:" {
+			current.members = append(current.members, f[1])
+		}
+		if len(f) >= 4 && f[0] == "inet" && f[2] == "netmask" {
+			ip, err := netip.ParseAddr(f[1])
+			if err != nil || !ip.Is4() {
+				continue
+			}
+			mask, err := strconv.ParseUint(strings.TrimPrefix(f[3], "0x"), 16, 32)
+			if err != nil {
+				continue
+			}
+			ones, bits := net.IPv4Mask(byte(mask>>24), byte(mask>>16), byte(mask>>8), byte(mask)).Size()
+			if bits == 32 && ones > 0 && ones < 31 {
+				current.prefix = netip.PrefixFrom(ip, ones)
+			}
+		}
+	}
+	var candidates []*iface
+	for _, n := range all {
+		if !strings.HasPrefix(n.name, "bridge") || !n.up || !n.prefix.IsValid() || !n.prefix.Addr().IsPrivate() || len(n.members) == 0 {
+			continue
+		}
+		// Never capture a bridge that contains the default uplink interface.
+		containsUplink := false
+		for _, m := range n.members {
+			if m != "" && m == s.Uplink {
+				containsUplink = true
+				break
+			}
+		}
+		if !containsUplink {
+			candidates = append(candidates, n)
+		}
+	}
+	if len(candidates) != 1 {
+		s.Stage = "waiting_network"
+		return s
+	}
+	n := candidates[0]
+	for _, other := range all {
+		if other.name == n.name || !other.up || !other.prefix.IsValid() {
+			continue
+		}
+		member := false
+		for _, m := range n.members {
+			if m == other.name {
+				member = true
+				break
+			}
+		}
+		if !member && n.prefix.Overlaps(other.prefix) {
+			s.Stage = "overlap"
+			return s
+		}
+	}
+	s.Stage = "ready"
+	s.Available = true
+	s.Interface, s.IP, s.CIDR, s.Members = n.name, n.prefix.Addr().String(), n.prefix.Masked().String(), n.members
+	s.Message = fmt.Sprintf("已检测到系统互联网共享网桥 %s (%s)，将协同透明接管。", n.name, s.CIDR)
+	return s
+}
+
 func isAP(name string) bool {
 	if !strings.HasPrefix(name, "ap") {
 		return false

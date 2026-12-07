@@ -86,6 +86,41 @@ func renderPFAnchor(c Config) string {
 	return b.String()
 }
 
+// sharingBridgePFConfig builds the hotspot-style (no NAT) PF config used to
+// co-capture an active macOS Internet Sharing bridge alongside the primary LAN.
+func sharingBridgePFConfig(c Config) Config {
+	b := c.SharingBridge
+	dnsEnabled := c.DNSEnabled || c.DNSLocalRedirect || c.DNSHijack || (c.DNSPort > 0 && c.UDPFakeIPRedir)
+	capture := b.CaptureInterfaces
+	if len(capture) == 0 && b.Interface != "" {
+		capture = []string{b.Interface}
+	}
+	var cidrs []string
+	if b.CIDR != "" {
+		cidrs = []string{b.CIDR}
+	}
+	return Config{
+		Hotspot:           true,
+		CaptureInterfaces: capture,
+		Iface:             b.Interface,
+		GatewayIP:         b.GatewayIP,
+		RedirPort:         c.RedirPort,
+		UDPRedirPort:      c.UDPRedirPort,
+		FakeIPRange:       c.FakeIPRange,
+		DNSPort:           c.DNSPort,
+		DNSEnabled:        dnsEnabled,
+		DNSLocalRedirect:  dnsEnabled && c.DNSPort > 0 && c.DNSPort != 53,
+		DNSHijack:         dnsEnabled && c.DNSPort > 0,
+		TCPRedirect:       c.TCPRedirect,
+		UDPFakeIPRedir:    c.UDPFakeIPRedir,
+		QUICBlock:         c.QUICBlock,
+		BlockedSources:    c.BlockedSources,
+		IPv6Block:         true,
+		LANCIDRs:          cidrs,
+		ExcludeCIDRs:      c.ExcludeCIDRs,
+	}
+}
+
 // pfSource builds the pf "from" clause. Multiple CIDRs use a pf table syntax: "{ cidr1 cidr2 }".
 func pfSource(cidrs []string) string {
 	switch len(cidrs) {

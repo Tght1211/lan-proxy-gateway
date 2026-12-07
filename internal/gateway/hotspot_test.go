@@ -85,3 +85,35 @@ func TestHotspotApplyFailureCleansOnlyOwnedRules(t *testing.T) {
 		t.Fatal("failure did not clean up safely")
 	}
 }
+
+func TestLANModeAttachesActiveSharingBridgeAndPreservesGlobalsOnDisable(t *testing.T) {
+	fp := &fakePlatform{forwardOn: false}
+	fw := &fakeFirewall{}
+	g := newGateway(t, fp, fw)
+	g.detectSharingBridge = func() hotspot.Status {
+		return hotspot.Status{
+			Supported: true,
+			Available: true,
+			Interface: "bridge100",
+			Members:   []string{"en0"},
+			IP:        "192.168.2.1",
+			CIDR:      "192.168.2.0/24",
+			Uplink:    "en1",
+		}
+	}
+	if err := g.Enable(firewall.Config{RedirPort: 17892, DNSPort: 1053, DNSEnabled: true, TCPRedirect: true}); err != nil {
+		t.Fatal(err)
+	}
+	if fw.applied.SharingBridge == nil || fw.applied.SharingBridge.Interface != "bridge100" || fw.applied.SharingBridge.CIDR != "192.168.2.0/24" {
+		t.Fatalf("expected sharing bridge attached, got: %+v", fw.applied.SharingBridge)
+	}
+	if !g.SharingBridgeStatus().Applied {
+		t.Fatal("expected sharingBridgeStatus.Applied = true")
+	}
+	if err := g.Disable(); err != nil {
+		t.Fatal(err)
+	}
+	if contains(fp.calls, "DisableIPForward") {
+		t.Fatalf("Disable must preserve ip_forward when sharing bridge is active: %v", fp.calls)
+	}
+}

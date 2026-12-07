@@ -13,10 +13,21 @@ const CommentTag = "lan-proxy-gateway"
 // ErrNotSupported is returned on platforms without a firewall backend.
 var ErrNotSupported = errors.New("当前平台不支持防火墙规则管理")
 
+// SharingBridge describes an active macOS Internet Sharing bridge (for example
+// Wi-Fi shared to wired Ethernet via bridge100/en0) captured alongside the
+// primary LAN interface so wired-shared consoles receive full transparent proxy.
+type SharingBridge struct {
+	Interface         string   // e.g. "bridge100"
+	GatewayIP         string   // e.g. "192.168.2.1"
+	CIDR              string   // e.g. "192.168.2.0/24"
+	CaptureInterfaces []string // e.g. ["bridge100", "en0"]
+}
+
 // Config is the desired rule set.
 type Config struct {
-	Hotspot           bool     // Internet Sharing owns NAT, PF and forwarding; capture only its ingress
-	CaptureInterfaces []string // hotspot bridge plus wireless members
+	Hotspot           bool           // Internet Sharing owns NAT, PF and forwarding; capture only its ingress
+	CaptureInterfaces []string       // hotspot bridge plus wireless members
+	SharingBridge     *SharingBridge // optional coexisting macOS Internet Sharing bridge captured alongside LAN Iface
 
 	Iface            string   // LAN interface, e.g. "eth0" / "en0"
 	GatewayIP        string   // this host's LAN IP (excluded from redirect on macOS)
@@ -24,6 +35,7 @@ type Config struct {
 	UDPRedirPort     int      // UDP fake-IP relay port (0 = disabled)
 	FakeIPRange      string   // fake-IP prefix for UDP redirect, e.g. "198.18.0.0/16"
 	DNSPort          int      // DNS server port
+	DNSEnabled       bool     // DNS server is enabled
 	DNSLocalRedirect bool     // map LAN queries to the gateway's :53 onto DNSPort
 	TCPRedirect      bool     // REDIRECT all LAN TCP into the relay
 	UDPFakeIPRedir   bool     // REDIRECT LAN UDP destined for fake-IP range into UDP relay

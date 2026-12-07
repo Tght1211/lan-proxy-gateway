@@ -370,6 +370,7 @@ func firewallConfigWithFakeIPRange(cfg *config.Config, fakeIPRange string) firew
 		Hotspot:          cfg.Gateway.AccessMode == "hotspot",
 		RedirPort:        cfg.Runtime.RedirPort,
 		DNSPort:          cfg.DNS.Port,
+		DNSEnabled:       cfg.DNS.Enabled,
 		DNSLocalRedirect: cfg.DNS.Enabled && cfg.DNS.Port != 53,
 		// Relay TCP in both modes. On a single-interface macOS gateway, pf NAT
 		// does not translate packets that enter and leave on the same interface,

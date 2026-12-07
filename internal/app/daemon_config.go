@@ -6,10 +6,12 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"slices"
 	"strconv"
 	"time"
 
 	"github.com/tght/lan-proxy-gateway/internal/config"
+	"github.com/tght/lan-proxy-gateway/internal/hotspot"
 	"github.com/tght/lan-proxy-gateway/internal/relay"
 )
 
@@ -151,16 +153,32 @@ func (rt *daemonRuntime) watchConfig(ctx context.Context, a *App) {
 				}
 			} else if live.Gateway.Enabled && live.Gateway.AccessMode != "hotspot" && a.Plat != nil && time.Since(lastLANSync) >= 10*time.Second {
 				lastLANSync = time.Now()
+				needReapply := false
+				var oldIface, oldIP, newIface, newIP string
 				if cur, err := a.Plat.DetectNetwork(); err == nil && cur.Interface != "" && cur.IP != "" {
 					prev := a.Gateway.Info()
 					if cur.Interface != prev.Interface || cur.IP != prev.IP {
-						if err := a.Gateway.Enable(firewallConfigWithFakeIPRange(live, rt.effectiveFakeIPRange(live))); err != nil {
-							rt.logger.Warn("本机 IP 变更后刷新防火墙规则失败", "old_ip", prev.IP, "new_ip", cur.IP, "err", err)
-						} else {
-							rt.logger.Info("检测到本机网卡或 IP 变更，已自动刷新防火墙规则",
-								"old_iface", prev.Interface, "old_ip", prev.IP,
-								"new_iface", cur.Interface, "new_ip", cur.IP)
-						}
+						needReapply = true
+						oldIface, oldIP, newIface, newIP = prev.Interface, prev.IP, cur.Interface, cur.IP
+					}
+				}
+				curSB := hotspot.DetectSharingBridge()
+				prevSB := a.Gateway.SharingBridgeStatus()
+				sharingChanged := curSB.Available != prevSB.Available ||
+					curSB.Interface != prevSB.Interface ||
+					curSB.IP != prevSB.IP ||
+					curSB.CIDR != prevSB.CIDR ||
+					!slices.Equal(curSB.Members, prevSB.Members)
+				if needReapply || sharingChanged {
+					if err := a.Gateway.Enable(firewallConfigWithFakeIPRange(live, rt.effectiveFakeIPRange(live))); err != nil {
+						rt.logger.Warn("网络或系统共享变更后刷新防火墙规则失败", "err", err)
+					} else if sharingChanged {
+						rt.logger.Info("检测到系统互联网共享网桥状态变化，已自动同步透明转发规则",
+							"available", curSB.Available, "bridge", curSB.Interface, "cidr", curSB.CIDR, "members", curSB.Members)
+					} else {
+						rt.logger.Info("检测到本机网卡或 IP 变更，已自动刷新防火墙规则",
+							"old_iface", oldIface, "old_ip", oldIP,
+							"new_iface", newIface, "new_ip", newIP)
 					}
 				}
 			}

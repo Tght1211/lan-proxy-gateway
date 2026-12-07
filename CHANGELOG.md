@@ -1,5 +1,10 @@
 # Changelog
 
+## v4.6.3 - 2026-12-07
+
+- 新增 macOS 互联网共享网桥并存透明接管支持：在主网 `en*` 静态透明网关模式下，自动检测活跃的 macOS 互联网共享网桥（含 **Wi-Fi 共享给有线 `en0` / `bridge100`** 场景，如 Mac mini 网线直连共享给 PS5），同步挂载高优先级 PF 锚点 `com.apple/000.lan-proxy-gateway` 透明转发 DNS/TCP/UDP Fake-IP 与阻断 QUIC，并与主网原有静态网关设备完全共存。
+- 后台守护进程每 10 秒自动巡检系统互联网共享网桥状态变化并动态热同步 PF 规则；停止服务时安全保留系统互联网共享所需的全局 `ip_forward` 与 `pf` 状态。
+
 ## v4.6.2 - 2026-12-05
 
 - 实现宿主机 Clash Verge / Mihomo / sing-box TUN 模式自动共存（修复 #12）：启动时检测到宿主机 `utun` / `tun` 占用 `198.18.0.0/16` 自动将有效 Fake-IP 网段避让至 `198.19.0.0/16`；运行中开启 TUN 时自动启用 `realLookup` 域名反查与透传，消除 `fake-ip 映射缺失` 断连与 iPhone 误报无网络。

@@ -10,10 +10,11 @@ import (
 )
 
 const (
-	pfAnchorName     = "com.apple/lan-proxy-gateway"
-	pfHotspotAnchor  = "com.apple/000.lan-proxy-gateway"
-	pfAnchorFile     = "/etc/pf.anchors/lan-proxy-gateway"
-	hwcksumRXSysctl  = "net.link.generic.system.hwcksum_rx"
+	pfAnchorName        = "com.apple/lan-proxy-gateway"
+	pfHotspotAnchor     = "com.apple/000.lan-proxy-gateway"
+	pfAnchorFile        = "/etc/pf.anchors/lan-proxy-gateway"
+	pfSharingAnchorFile = "/etc/pf.anchors/lan-proxy-gateway-sharing"
+	hwcksumRXSysctl     = "net.link.generic.system.hwcksum_rx"
 )
 
 type darwinManager struct {
@@ -66,14 +67,29 @@ func (m *darwinManager) Apply(c Config) (Report, error) {
 	if err := m.run("-a", anchor, "-f", pfAnchorFile); err != nil {
 		return Report{}, err
 	}
-	// A launchd replacement can leave the previous process's anchor behind.
-	// Keep exactly one ingress mode, without touching Apple's sharing anchors.
-	other := pfHotspotAnchor
-	if c.Hotspot {
-		other = pfAnchorName
-	}
-	if err := m.run("-a", other, "-F", "all"); err != nil {
-		return Report{}, err
+	// When running in LAN mode alongside macOS Internet Sharing (e.g. Wi-Fi
+	// shared to wired Ethernet via bridge100/en0), co-load the sharing bridge
+	// into the early 000.* anchor (before Apple's sharing NAT) without flushing
+	// the primary LAN anchor. Otherwise keep exactly one ingress mode.
+	if !c.Hotspot && c.SharingBridge != nil && c.SharingBridge.Interface != "" {
+		bridgeRules := renderPFAnchor(sharingBridgePFConfig(c))
+		if err := m.write(pfSharingAnchorFile, []byte(bridgeRules)); err != nil {
+			return Report{}, fmt.Errorf("写入共享网桥 pf anchor 失败: %w", err)
+		}
+		if err := m.run("-a", pfHotspotAnchor, "-f", pfSharingAnchorFile); err != nil {
+			return Report{}, err
+		}
+	} else {
+		other := pfHotspotAnchor
+		if c.Hotspot {
+			other = pfAnchorName
+		}
+		if err := m.run("-a", other, "-F", "all"); err != nil {
+			return Report{}, err
+		}
+		if !c.Hotspot {
+			_ = os.Remove(pfSharingAnchorFile)
+		}
 	}
 
 	// Stock macOS pf.conf references the com.apple/* wildcard anchors; a custom
@@ -119,6 +135,7 @@ func (m *darwinManager) Remove() error {
 		}
 	}
 	_ = os.Remove(pfAnchorFile)
+	_ = os.Remove(pfSharingAnchorFile)
 	return nil
 }
 
