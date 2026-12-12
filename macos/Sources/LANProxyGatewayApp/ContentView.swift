@@ -58,6 +58,9 @@ struct ContentView: View {
                 if model.isProxyDown || !model.crashedComponents.isEmpty {
                     EgressHealthBanner()
                 }
+                if model.shouldShowLocalProxyConflictBanner {
+                    LocalProxyConflictBanner()
+                }
                 detail
             }
             .background(Theme.canvasBackground)
@@ -84,21 +87,27 @@ struct ContentView: View {
                 }
                 .frame(width: 36, height: 36)
 
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 3) {
                     Text("LAN Proxy")
                         .font(.system(size: 15, weight: .bold))
                         .tracking(-0.3)
+                        .lineLimit(1)
                     HStack(spacing: 5) {
                         Text("Gateway")
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(Theme.muted)
-                        Text("v\(model.appVersion)")
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                        Text(sidebarVersionBadge)
                             .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                             .foregroundStyle(Theme.cyan)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, 5.5)
+                            .padding(.vertical, 1.5)
                             .background(Theme.soft)
                             .clipShape(Capsule())
+                            .help("完整版本：v\(model.appVersion)")
                     }
                 }
             }
@@ -221,6 +230,40 @@ struct ContentView: View {
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(Theme.muted)
                 }
+                if model.isConfigured {
+                    Divider().overlay(Theme.border.opacity(0.6))
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(model.isLocalSystemProxyEnabled ? Theme.cyan : (model.localSystemProxyConflict != nil ? Theme.yellow : Theme.muted.opacity(0.5)))
+                            .frame(width: 6, height: 6)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("本机系统代理")
+                                .font(.system(size: 11, weight: .medium))
+                            Text(model.isLocalSystemProxyEnabled
+                                 ? "127.0.0.1:\(model.localSystemProxyPortText)"
+                                 : (model.localSystemProxyConflict != nil ? "外部接管" : "未开启"))
+                                .font(.system(size: 9.5, design: .monospaced))
+                                .foregroundStyle(model.localSystemProxyConflict != nil && !model.isLocalSystemProxyEnabled ? Theme.yellow : Theme.muted)
+                        }
+                        Spacer(minLength: 4)
+                        if model.isTogglingLocalSystemProxy {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Toggle("", isOn: Binding(
+                                get: { model.isLocalSystemProxyEnabled },
+                                set: { next in Task { await model.setLocalSystemProxy(next) } }
+                            ))
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .controlSize(.mini)
+                            .disabled(model.isBusy || (!model.isRunning && !model.isLocalSystemProxyEnabled))
+                        }
+                    }
+                    .help(model.isLocalSystemProxyEnabled
+                          ? "本机 HTTP/HTTPS 系统代理已指向 127.0.0.1:\(model.localSystemProxyPortText)，点击关闭"
+                          : (model.localSystemProxyConflict.map { "当前系统代理正指向 \($0)；开启将切换为本网关 127.0.0.1:\(model.localSystemProxyPortText)" }
+                             ?? "一键将本机 macOS 系统代理指向本网关 127.0.0.1:\(model.localSystemProxyPortText)（不修改上游出口）"))
+                }
                 Divider().overlay(Theme.border.opacity(0.6))
                 HStack(spacing: 6) {
                     Button {
@@ -273,6 +316,20 @@ struct ContentView: View {
             Rectangle().fill(Theme.border.opacity(0.55)).frame(width: 0.8)
         }
         .navigationSplitViewColumnWidth(min: 204, ideal: 214, max: 238)
+    }
+
+    private var sidebarVersionBadge: String {
+        let raw = model.appVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stripped = raw.hasPrefix("v") ? String(raw.dropFirst()) : raw
+        if stripped.isEmpty || stripped == "dev" { return "dev" }
+        let parts = stripped.split(separator: "-")
+        if parts.count >= 3, let base = parts.first, Int(parts[1]) != nil, parts[2].hasPrefix("g") {
+            return "v\(base)+\(parts[1])"
+        }
+        if let base = parts.first, parts.count > 1 {
+            return "v\(base)"
+        }
+        return "v\(stripped)"
     }
 
     private var sidebarStatusColor: Color {
@@ -462,6 +519,78 @@ struct EgressHealthBanner: View {
         .padding(.horizontal, 22).padding(.vertical, 10)
         .background(Theme.coral.opacity(0.11))
         .overlay(alignment: .bottom) { Divider().overlay(Theme.coral.opacity(0.35)) }
+    }
+}
+
+struct LocalProxyConflictBanner: View {
+    @EnvironmentObject private var model: AppModel
+
+    private var headline: String {
+        if model.isLocalProxyCoreOutdated {
+            return "后台核心版本较旧，需要重启更新以启用本机系统代理与定时守卫"
+        }
+        let lp = model.localSystemProxy
+        let portText = model.localSystemProxyPortText
+        if lp?.repeatedConflict == true {
+            let ext = lp?.lastOverwrittenBy?.nonEmpty ?? "其他代理软件"
+            let count = lp?.reappliedCount ?? 0
+            return "检测到外部代理（\(ext)）正反复抢占本机系统代理，守卫已自动恢复 \(count) 次"
+        }
+        if let conflict = model.localSystemProxyConflict {
+            return "本机系统代理已被外部程序修改为 \(conflict)，未指向本网关 :\(portText)"
+        }
+        return "本机系统代理当前未生效（预期指向 127.0.0.1:\(portText)）"
+    }
+
+    private var subtitle: String {
+        if model.isLocalProxyCoreOutdated {
+            return "点击右侧「更新并重启核心」即可自动切换为新版核心并开启 127.0.0.1:\(model.localSystemProxyPortText) 系统代理与定时守卫。"
+        }
+        if model.localSystemProxy?.repeatedConflict == true {
+            return "建议关闭上游客户端（如 Clash Verge）自身的「系统代理」开关，只保留它的本地监听端口作为本网关上游出口。"
+        }
+        return "浏览器流量当前不会经过本网关分流；可点击右侧一键恢复，或在设置中开启「系统代理定时守卫」。"
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: model.isLocalProxyCoreOutdated ? "arrow.triangle.2.circlepath.circle.fill" : "shield.slash.fill")
+                .foregroundStyle(Theme.yellow)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(headline)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.text)
+                Text(subtitle)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.muted)
+                    .lineLimit(2)
+            }
+            Spacer(minLength: 8)
+            if model.isLocalProxyCoreOutdated {
+                Button("更新并重启核心") {
+                    model.restart()
+                }
+                .buttonStyle(ActionButtonStyle(tint: Theme.yellow))
+                .font(.system(size: 11, weight: .semibold))
+                .disabled(model.isBusy)
+            } else {
+                Button("关闭本机接管") {
+                    Task { await model.setLocalSystemProxy(false) }
+                }
+                .font(.system(size: 11, weight: .medium))
+                .disabled(model.isTogglingLocalSystemProxy || model.isBusy)
+
+                Button(model.isTogglingLocalSystemProxy ? "恢复中..." : "立即恢复 :\(model.localSystemProxyPortText)") {
+                    Task { await model.setLocalSystemProxy(true) }
+                }
+                .buttonStyle(ActionButtonStyle(tint: Theme.yellow))
+                .font(.system(size: 11, weight: .semibold))
+                .disabled(model.isTogglingLocalSystemProxy || model.isBusy)
+            }
+        }
+        .padding(.horizontal, 22).padding(.vertical, 10)
+        .background(Theme.yellow.opacity(0.11))
+        .overlay(alignment: .bottom) { Divider().overlay(Theme.yellow.opacity(0.35)) }
     }
 }
 

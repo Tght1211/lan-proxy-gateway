@@ -19,6 +19,17 @@ struct LANHTTPProxySettingsPanel: View {
         guard let number = Int(port), (1...65535).contains(number) else { return false }
         return auth == "none" || (!username.isEmpty && !username.contains(":") && (!password.isEmpty || passwordSet))
     }
+    private var guardDetailText: String {
+        if !model.isLocalSystemProxyGuardEnabled {
+            return "已关闭：被其他代理软件修改系统代理时仅提示告警，不会自动覆盖。"
+        }
+        if let lp = model.localSystemProxy, let count = lp.reappliedCount, count > 0 {
+            let ext = lp.lastOverwrittenBy?.nonEmpty ?? "外部程序"
+            return "每 15 秒检测一次系统代理是否指向 127.0.0.1:\(model.localSystemProxyPortText)；已自动恢复 \(count) 次（上次外部变更：\(ext)）。"
+        }
+        return "每 15 秒检测一次系统代理是否仍指向 127.0.0.1:\(model.localSystemProxyPortText)，防止被其他代理软件抢占失效。"
+    }
+
     private var runtimeText: String {
         guard model.status?.httpProxy?.enabled == true else { return "未开启" }
         guard model.isRunning else { return "已配置，启动核心后生效" }
@@ -43,6 +54,40 @@ struct LANHTTPProxySettingsPanel: View {
                     .font(.caption).foregroundStyle(Theme.muted)
                 SettingsRow(title: "启用代理服务", detail: "使用当前直连 / VPN 代理出口及分流规则") {
                     Toggle("启用", isOn: $enabled).labelsHidden().toggleStyle(.switch)
+                }
+                SettingsRow(
+                    title: "本机系统代理（默认开启）",
+                    detail: model.isLocalSystemProxyEnabled
+                        ? "已开启：macOS 系统 HTTP/HTTPS 代理正指向 127.0.0.1:\(model.localSystemProxyPortText)（网关停止时自动还原）"
+                        : "一键将本机 macOS 系统代理指向 127.0.0.1:\(model.localSystemProxyPortText)，不修改上游出口；若开启账号认证会自动对 127.0.0.1 免密"
+                ) {
+                    if model.isTogglingLocalSystemProxy {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Toggle("本机系统代理", isOn: Binding(
+                            get: { model.isLocalSystemProxyEnabled },
+                            set: { next in Task { await model.setLocalSystemProxy(next) } }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .disabled(model.isBusy || (!model.isRunning && !model.isLocalSystemProxyEnabled))
+                    }
+                }
+                SettingsRow(
+                    title: "系统代理定时守卫",
+                    detail: guardDetailText
+                ) {
+                    Toggle("系统代理守卫", isOn: Binding(
+                        get: { model.isLocalSystemProxyGuardEnabled },
+                        set: { next in Task { await model.setLocalSystemProxyGuard(next) } }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .disabled(model.isTogglingLocalSystemProxy || model.isBusy || !model.isConfigured)
+                }
+                if let conflict = model.localSystemProxyConflict, !model.isLocalSystemProxyEnabled {
+                    Text("检测到当前系统代理正由外部程序接管（\(conflict)）。开启上方开关会切换为本网关 :\(model.localSystemProxyPortText)；为避免被上游客户端（如 Clash Verge）覆写，建议先关闭上游客户端自身的「系统代理」开关。")
+                        .font(.caption).foregroundStyle(Theme.yellow)
                 }
                 SettingsRow(title: "服务器地址", detail: address) {
                     CopyButton(value: address, label: "服务器地址", compact: false)

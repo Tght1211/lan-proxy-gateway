@@ -94,6 +94,16 @@ struct RoutingRulesEditor: View {
                 }), items: [("list", "交互式", ""), ("text", "文本式", "")], compact:true)
                 if editorMode == "list" {
                     Menu {
+                        if !model.namedUpstreams.isEmpty {
+                            Section("AI 链式分流模板") {
+                                ForEach(model.namedUpstreams) { upstream in
+                                    Button("AI 常用域名 → \(upstream.name)") {
+                                        addPreset(aiChainedPreset(for: upstream))
+                                    }
+                                }
+                            }
+                            Divider()
+                        }
                         Section("预设分组 · 走上游代理") {
                             ForEach(ruleGroupPresets, id: \.name) { preset in
                                 Button(preset.name) { addPreset(preset) }
@@ -122,7 +132,7 @@ struct RoutingRulesEditor: View {
             if editorMode == "list" && !groups.isEmpty { searchToolbar }
             if editorMode == "text" {
                 VStack(alignment: .leading, spacing: 8) {
-					Text("每行一条：类型,值,动作。支持 DOMAIN / DOMAIN-SUFFIX / IP-CIDR / SRC-IP；DIRECT / REJECT，其他目标视为代理。SRC-IP 是设备级前置规则，优先于域名规则。「# == 分组: 名称 ==」行开始一个分组，「# == 未分组 ==」结束分组；其他 # 行为注释。")
+					Text("每行一条：类型,值,动作。支持 DOMAIN / DOMAIN-SUFFIX / IP-CIDR / SRC-IP；动作支持 PROXY、PROXY:<节点名>（链式出口）、DIRECT、REJECT。SRC-IP 是设备级前置规则，优先于域名规则。「# == 分组: 名称 ==」行开始一个分组，「# == 未分组 ==」结束分组；其他 # 行为注释。")
                         .font(.caption).foregroundStyle(Theme.muted)
                         .fixedSize(horizontal: false, vertical: true)
                     TextEditor(text: $text)
@@ -240,6 +250,17 @@ struct RoutingRulesEditor: View {
                 Text("\(indices.count) / \(groups.count)").font(.caption2.monospacedDigit()).foregroundStyle(Theme.muted)
                 Spacer()
                 Menu {
+                    if !model.namedUpstreams.isEmpty {
+                        Section("AI 链式分流模板") {
+                            ForEach(model.namedUpstreams) { upstream in
+                                Button("AI 常用域名 → \(upstream.name)") {
+                                    addPreset(aiChainedPreset(for: upstream))
+                                    selectLastGroup()
+                                }
+                            }
+                        }
+                        Divider()
+                    }
                     Section("预设分组 · 走上游代理") {
                         ForEach(ruleGroupPresets, id: \.name) { preset in
                             Button(preset.name) { addPreset(preset); selectLastGroup() }
@@ -293,7 +314,7 @@ struct RoutingRulesEditor: View {
                 Text("匹配类型").frame(width: 104, alignment: .leading)
                 Text("目标域名 / IP").frame(maxWidth: .infinity, alignment: .leading)
                 Text("来源").frame(width: 30)
-                Text("出口").frame(width: 82, alignment: .leading)
+                Text("出口").frame(width: 112, alignment: .leading)
                 Color.clear.frame(width: 22, height: 1)
             }
             .font(.system(size: 10, weight: .medium)).foregroundStyle(Theme.muted)
@@ -303,7 +324,7 @@ struct RoutingRulesEditor: View {
                     ForEach(page.entries) { entry in
                         ruleRow(number: ruleNumber(groupIndex: groupIndex, ruleIndex: entry.ruleIndex),
                                 rule: $groups[groupIndex].rules[entry.ruleIndex], groupIndex: groupIndex,
-                                targetWidth: max(110, geometry.size.width - 358))
+                                targetWidth: max(110, geometry.size.width - 388))
                             .frame(width: max(0, geometry.size.width - 40))
                             .listRowSeparator(.visible)
                             .listRowSeparatorTint(Theme.border)
@@ -387,7 +408,54 @@ struct RoutingRulesEditor: View {
 
     private func groupActionLabel(_ group: RuleGroupDraft) -> String {
         let s = groupActionSummary(group)
-        return s == "mixed" ? "混合" : (s == "proxy" ? "代理" : (s == "direct" ? "直连" : "拒绝"))
+        if s == "mixed" { return "混合" }
+        return actionDisplayLabel(s, short: true)
+    }
+
+    private func actionDisplayLabel(_ action: String, short: Bool) -> String {
+        if action == "proxy" { return short ? "代理" : "上游代理" }
+        if action == "direct" { return short ? "直连" : "本机直连" }
+        if action == "reject" { return "拒绝" }
+        if action.hasPrefix("proxy:") {
+            let name = String(action.dropFirst(6))
+            let isChained = model.namedUpstreams.first(where: { $0.name == name })?.isChained ?? true
+            return isChained ? "链式·\(name)" : "节点·\(name)"
+        }
+        return action
+    }
+
+    private func actionOptions(including current: String, short: Bool) -> [(String, String)] {
+        var opts: [(String, String)] = [
+            ("proxy", short ? "代理" : "上游代理"),
+            ("direct", short ? "直连" : "本机直连"),
+            ("reject", "拒绝")
+        ]
+        var seen: Set<String> = ["proxy", "direct", "reject"]
+        for u in model.namedUpstreams {
+            let val = u.actionValue
+            if seen.insert(val).inserted {
+                opts.append((val, u.isChained ? "链式·\(u.name)" : "节点·\(u.name)"))
+            }
+        }
+        if current != "mixed", !current.isEmpty, seen.insert(current).inserted {
+            opts.append((current, actionDisplayLabel(current, short: short)))
+        }
+        return opts
+    }
+
+    private func aiChainedPreset(for upstream: NamedUpstreamStatus) -> RuleGroupPreset {
+        let action = upstream.actionValue
+        let domains = [
+            "openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com",
+            "anthropic.com", "claude.ai",
+            "gemini.google.com", "generativelanguage.googleapis.com", "aistudio.google.com",
+            "perplexity.ai", "cursor.sh", "cursor.com", "x.ai", "grok.com"
+        ]
+        let groupName = "AI 链式 · \(upstream.name)"
+        return RuleGroupPreset(
+            name: groupName,
+            rules: domains.map { RoutingRule(type: "domain-suffix", value: $0, action: action, group: groupName) }
+        )
     }
 
     private func groupPaneToolbar(groupIndex: Int) -> some View {
@@ -411,7 +479,8 @@ struct RoutingRulesEditor: View {
                 Spacer()
                 HStack(spacing: 6) {
                     Circle().fill(groupActionSummaryColor(group)).frame(width: 7, height: 7)
-                    StudioSelect(title:"分组动作",selection:groupActionBinding(groupIndex),options:(groupActionSummary(group) == "mixed" ? [("mixed","混合")]:[])+[("proxy","上游代理"),("direct","本机直连"),("reject","拒绝")],compact:true).frame(width:104)
+                    let summary = groupActionSummary(group)
+                    StudioSelect(title:"分组动作",selection:groupActionBinding(groupIndex),options:(summary == "mixed" ? [("mixed","混合")]:[])+actionOptions(including: summary, short: false),compact:true).frame(width:124)
                 }
                 Button {
                     addRule(to: groupIndex)
@@ -469,12 +538,13 @@ struct RoutingRulesEditor: View {
             HStack(spacing: 6) {
                 Circle().fill(groupActionSummaryColor(group.wrappedValue)).frame(width: 7, height: 7)
                 Picker("组动作", selection: groupActionBinding(groupIndex)) {
-                    if groupActionSummary(group.wrappedValue) == "mixed" {
+                    let summary = groupActionSummary(group.wrappedValue)
+                    if summary == "mixed" {
                         Text("混合").tag("mixed")
                     }
-                    Text("上游代理").tag("proxy")
-                    Text("本机直连").tag("direct")
-                    Text("拒绝").tag("reject")
+                    ForEach(actionOptions(including: summary, short: false), id: \.0) { opt in
+                        Text(opt.1).tag(opt.0)
+                    }
                 }
                 .labelsHidden()
                 .help("为该分组的全部规则统一设置动作")
@@ -572,9 +642,9 @@ struct RoutingRulesEditor: View {
     private func actionPill(_ action: Binding<String>) -> some View {
         let value = action.wrappedValue
         let color = actionColor(value)
-        StudioSelect(title:"规则出口",selection:action,options:[("proxy","代理"),("direct","直连"),("reject","拒绝")],compact:true)
-            .frame(width:82).foregroundStyle(color)
-        .help("选择该规则的出口动作")
+        StudioSelect(title:"规则出口",selection:action,options:actionOptions(including: value, short: true),compact:true)
+            .frame(width:112).foregroundStyle(color)
+        .help("选择该规则的出口动作（含已配置的链式/扩展节点）")
     }
 
     // MARK: group helpers
@@ -869,6 +939,7 @@ struct RoutingRulesEditor: View {
     }
 
     private func actionColor(_ action: String) -> Color {
+        if action.hasPrefix("proxy:") { return Theme.yellow }
         switch action {
         case "proxy": return Theme.cyan
         case "reject": return Theme.coral

@@ -29,21 +29,29 @@ func (s *Server) dialExplicit(ctx context.Context, srcIP, target string, timeout
 	var d, fallback Dialer
 	via := s.viaProxy.Load()
 	directFirst := false
+	chainFallbackToProxy := false
+	upstreamName := ""
+	proxyEndpoint := ""
 	if policy := s.routing.Load(); policy != nil {
-		var rejected, matched bool
-		d, via, rejected, matched = policy.selectDialer(srcIP, host, ip)
-		if rejected {
+		dec := policy.selectRoute(srcIP, host, ip)
+		d, via = dec.dialer, dec.viaProxy
+		upstreamName, proxyEndpoint = dec.upstreamName, dec.proxyEndpoint
+		if dec.rejected {
 			s.tracker.RecordRejected(srcIP, host, n, "http-proxy")
 			return nil, fmt.Errorf("connection rejected by routing rule")
 		}
+		if upstreamName != "" && policy.proxy != nil {
+			fallback = policy.proxy
+			chainFallbackToProxy = true
+		}
 		if s.monitor.isDown() && s.proxyFailoverAllowed() && policy.direct != nil {
-			if via {
+			if via && upstreamName == "" {
 				d, fallback, via = policy.direct, nil, false
 			}
 		} else {
 			action, _ := s.proxyFailAction.Load().(string)
-			if via && !matched && (action == "" || action == "direct") {
-				directFirst = s.preferDirect(via, matched, policy)
+			if via && !dec.matchedRule && upstreamName == "" && (action == "" || action == "direct") {
+				directFirst = s.preferDirect(via, dec.matchedRule, policy)
 				if directFirst {
 					d, fallback, via = policy.direct, policy.proxy, false
 				} else {
@@ -74,7 +82,11 @@ func (s *Server) dialExplicit(ctx context.Context, srcIP, target string, timeout
 	}
 	fellBack := false
 	if err != nil && fallback != nil && ctx.Err() == nil && (!directFirst || allowResponseProxy) {
-		via = directFirst
+		if chainFallbackToProxy {
+			via = true
+		} else {
+			via = directFirst
+		}
 		fallbackBudget := timeout
 		if directFirst {
 			fallbackBudget = s.currentResponsePolicy().ProxyWait
@@ -85,6 +97,9 @@ func (s *Server) dialExplicit(ctx context.Context, srcIP, target string, timeout
 		}
 		if err == nil {
 			fellBack = true
+			if chainFallbackToProxy {
+				proxyEndpoint = ""
+			}
 		}
 	}
 	if err != nil {
@@ -94,7 +109,11 @@ func (s *Server) dialExplicit(ctx context.Context, srcIP, target string, timeout
 	if fellBack && directFirst {
 		conn = s.watchProxyResponse(conn, host)
 	}
-	tracked := s.tracker.OpenWithEgress(srcIP, host, n, via, "tcp", conn.RemoteAddr().String(), "http-proxy")
+	endpoint := conn.RemoteAddr().String()
+	if via && proxyEndpoint != "" {
+		endpoint = proxyEndpoint
+	}
+	tracked := s.tracker.OpenWithEgress(srcIP, host, n, via, "tcp", endpoint, "http-proxy")
 	if fellBack {
 		tracked.MarkFallback()
 	}
@@ -102,7 +121,7 @@ func (s *Server) dialExplicit(ctx context.Context, srcIP, target string, timeout
 		conn = s.watchDirectResponse(conn, host, target, fallback, tracked, remainingResponseBudget, allowResponseProxy)
 	}
 	return &explicitConn{Conn: conn, tracked: tracked, onClose: func() {
-		if fellBack && !directFirst && tracked.Down() > 0 {
+		if fellBack && !directFirst && !chainFallbackToProxy && tracked.Down() > 0 {
 			s.notifyFallbackSuccess(host)
 		}
 	}}, nil

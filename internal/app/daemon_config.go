@@ -52,10 +52,10 @@ func (rt *daemonRuntime) applyConfig(a *App, cfg *config.Config) error {
 
 func (rt *daemonRuntime) applyRouting(cfg *config.Config) {
 	relaySrv, udpRelay, _ := rt.services()
-	direct, proxy, rules := buildRoutingArgs(cfg)
-	relaySrv.SetRouting(cfg.Egress.Mode, direct, proxy, rules)
+	direct, proxy, named, rules := buildRoutingArgs(cfg)
+	relaySrv.SetRoutingWithNamed(cfg.Egress.Mode, direct, proxy, named, rules)
 	if udpRelay != nil {
-		udpRelay.SetRouting(relay.BuildRoutingPolicy(cfg.Egress.Mode, direct, proxy, rules))
+		udpRelay.SetRouting(relay.BuildRoutingPolicyWithNamed(cfg.Egress.Mode, direct, proxy, named, rules))
 	}
 	rt.setEgressProbe(cfg, proxy)
 }
@@ -67,21 +67,22 @@ func (rt *daemonRuntime) syncUDPRelayRouting(cfg *config.Config) {
 	if udpRelay == nil {
 		return
 	}
-	direct, proxy, rules := buildRoutingArgs(cfg)
-	udpRelay.SetRouting(relay.BuildRoutingPolicy(cfg.Egress.Mode, direct, proxy, rules))
+	direct, proxy, named, rules := buildRoutingArgs(cfg)
+	udpRelay.SetRouting(relay.BuildRoutingPolicyWithNamed(cfg.Egress.Mode, direct, proxy, named, rules))
 }
 
-func buildRoutingArgs(cfg *config.Config) (relay.Dialer, relay.Dialer, []relay.RouteRule) {
+func buildRoutingArgs(cfg *config.Config) (relay.Dialer, relay.Dialer, map[string]relay.NamedDialer, []relay.RouteRule) {
 	direct, _ := buildDialer(config.EgressConfig{Mode: config.EgressDirect})
 	var proxy relay.Dialer
 	if cfg.Egress.Mode == config.EgressProxy {
 		proxy, _ = buildDialer(cfg.Egress)
 	}
+	named := buildNamedDialers(cfg.Egress, proxy)
 	rules := make([]relay.RouteRule, 0, len(cfg.Routing.Rules))
 	for _, rule := range cfg.Routing.Rules {
 		rules = append(rules, relay.RouteRule{Type: rule.Type, Value: rule.Value, Action: rule.Action})
 	}
-	return direct, proxy, rules
+	return direct, proxy, named, rules
 }
 
 // setEgressProbe arms the global outage monitor with the upstream proxy

@@ -36,6 +36,20 @@ var statusCmd = &cobra.Command{
 		} else {
 			fmt.Printf("  出口:   直连\n")
 		}
+		if len(s.Upstreams) > 0 {
+			fmt.Printf("  链式/扩展出口 (%d 个):\n", len(s.Upstreams))
+			for _, u := range s.Upstreams {
+				proto := u.Type
+				if u.Type == "http" && u.TLS {
+					proto = "https"
+				}
+				via := "直连"
+				if u.Via == "proxy" {
+					via = "链式·经主代理"
+				}
+				fmt.Printf("    - %-12s %-6s %s:%d [%s]\n", u.Name, proto, u.Host, u.Port, via)
+			}
+		}
 		fmt.Println()
 		fmt.Println(gateway.DeviceGuide(s.Gateway))
 		return nil

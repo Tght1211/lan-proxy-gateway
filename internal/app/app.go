@@ -114,6 +114,9 @@ func (a *App) Save() error {
 // aborts the change. If the daemon is running it picks the change up live.
 func (a *App) SetEgress(ctx context.Context, e config.EgressConfig, probe bool) error {
 	next := *a.Cfg
+	if e.Upstreams == nil && len(a.Cfg.Egress.Upstreams) > 0 {
+		e.Upstreams = slices.Clone(a.Cfg.Egress.Upstreams)
+	}
 	next.Egress = e
 	config.Normalize(&next)
 	if err := config.Validate(&next); err != nil {
@@ -130,7 +133,7 @@ func (a *App) SetEgress(ctx context.Context, e config.EgressConfig, probe bool) 
 			return fmt.Errorf("上游代理连通性测试失败: %w", err)
 		}
 	}
-	a.Cfg.Egress = e
+	a.Cfg.Egress = next.Egress
 	if err := a.Save(); err != nil {
 		return err
 	}
@@ -420,12 +423,14 @@ func dnsOptionsWithFakeIPRange(cfg *config.Config, fakeIPRange, cachePath string
 
 // Status is a read-only snapshot for UI rendering and `gateway status --json`.
 type Status struct {
-	AccessMode      string               `json:"access_mode"`
-	HTTPProxy       HTTPProxyStatus      `json:"http_proxy"`
-	Configured      bool                 `json:"configured"`
+	AccessMode       string                  `json:"access_mode"`
+	HTTPProxy        HTTPProxyStatus         `json:"http_proxy"`
+	LocalSystemProxy *LocalSystemProxyStatus `json:"local_system_proxy,omitempty"`
+	Configured       bool                    `json:"configured"`
 	Running         bool                 `json:"running"`
 	Egress          string               `json:"egress"`
 	Proxy           string               `json:"proxy,omitempty"` // "socks5 127.0.0.1:7897" when egress=proxy
+	Upstreams       []UpstreamStatus     `json:"upstreams,omitempty"`
 	Routing         []config.RoutingRule `json:"routing"`
 	DNS             DNSStatus            `json:"dns"`
 	QUICBlock       bool                 `json:"quic_block"`
@@ -468,12 +473,15 @@ type PortsStatus struct {
 // Status returns the current runtime status (no blocking network calls).
 func (a *App) Status() Status {
 	gs, _ := a.Gateway.Status()
+	localProxy := a.LocalSystemProxyStatus()
 	st := Status{
-		AccessMode: a.Cfg.Gateway.AccessMode,
-		HTTPProxy:  a.HTTPProxyStatus(),
-		Configured: a.Configured(),
+		AccessMode:       a.Cfg.Gateway.AccessMode,
+		HTTPProxy:        a.HTTPProxyStatus(),
+		LocalSystemProxy: &localProxy,
+		Configured:       a.Configured(),
 		Running:    a.Running(),
 		Egress:     a.Cfg.Egress.Mode,
+		Upstreams:  a.UpstreamStatuses(),
 		Routing:    append([]config.RoutingRule(nil), a.Cfg.Routing.Rules...),
 		DNS: DNSStatus{
 			Enabled: a.Cfg.DNS.Enabled,

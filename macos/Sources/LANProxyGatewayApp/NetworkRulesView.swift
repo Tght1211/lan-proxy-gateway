@@ -7,13 +7,21 @@ struct NetworkRulesView: View {
     var body: some View {
         VStack(alignment:.leading,spacing:18) {
             StudioTabs(title: "规则配置分类", selection: $tab, items: [
-                ("rules", "分流规则", "list.bullet.rectangle"), ("learning", "自学习", "sparkles")
+                ("rules", "分流规则", "list.bullet.rectangle"),
+                ("upstreams", "链式出口", "arrow.triangle.branch"),
+                ("learning", "自学习", "sparkles")
             ]).padding(.horizontal,22).padding(.top,16)
             ZStack {
                 // Keep the editor alive when switching tabs, preserving unsaved text/list drafts.
                 if let initialRules { RoutingRulesEditor(rules:initialRules,embedded:true)
                     .opacity(tab == "rules" ? 1:0).allowsHitTesting(tab == "rules").accessibilityHidden(tab != "rules").clipShape(RoundedRectangle(cornerRadius:12)).overlay(RoundedRectangle(cornerRadius:12).stroke(Theme.border,lineWidth:0.8)).padding(.horizontal,22).padding(.bottom,22)
                 } else { ProgressView("读取规则…") }
+                if tab == "upstreams" {
+                    NamedUpstreamsView()
+                        .padding(.horizontal, 22)
+                        .padding(.bottom, 22)
+                        .background(Color.clear)
+                }
                 if tab == "learning" {
                     NetworkLearningView(fillHeight: true)
                         .padding(.horizontal, 22)

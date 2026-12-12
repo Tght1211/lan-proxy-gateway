@@ -1,27 +1,48 @@
-# v4.6.2 — 原生兼容 Clash Verge / Mihomo TUN 共存（修复 Issue #12）
+# v4.7.0 — 链式代理与多出口分流、本机系统代理守卫、互联网共享共存与 macOS 界面体验升级
 
-发布于 2026-12-05。
+发布于 2026-12-13。
 
-针对用户反馈的 **#12（电脑端开启 Clash Verge TUN 模式后频繁断连、iPhone 提示该 Wi-Fi 没有网络连接）**，本版本实现**宿主机 TUN 模式零配置自动共存**：Mac / Linux 本机可继续常开 Clash Verge / Mihomo / sing-box TUN 模式，同时运行 `lan-proxy-gateway` 为手机、电视和游戏机共享代理。
+本版本为 `LAN Proxy Gateway` 带来期待已久的**原生多出口与两跳链式代理能力**——你可以把大流量视频与常规海外访问继续交给主代理（如大带宽机场客户端），同时让 OpenAI / Claude / Google Antigravity / Gemini / Cursor 等 AI 域名自动多跳一层走你自己的干净 HTTPS / SOCKS5 落地节点；**一次配置，本机与局域网所有设备同时生效，且链式节点异常时自动降级回主代理不断网**。
 
 ## 本次更新
 
-- **自动检测宿主机 TUN 并避让 Fake-IP 网段（`198.18.0.0/16` → `198.19.0.0/16`）**：
-  - 根因定位：Clash Verge / Mihomo TUN 默认占用 `198.18.0.0/18` 并劫持 53 端口 DNS，与 `lan-proxy-gateway` 默认 `198.18.0.0/16` 冲突，导致转发查询 `captive.apple.com` 等域名拿回 Clash 签发的 `198.18.x.x` 后，被中继判定 `fake-ip 映射缺失` 而断开，引发 iPhone 误报无网络。
-  - 核心启动时自动探测路由表：若默认 `198.18.0.0/16` 指向宿主机 `utun*` / `tun*` 虚拟网卡，自动将运行时有效 Fake-IP 网段切换至 RFC 2544 另一段 **`198.19.0.0/16`**（不改动用户原始 `gateway.yaml`），与 Clash TUN 彻底隔离。
-- **运行中随时开关 TUN 不断连（`realLookup` 兜底 + 宿主机 TUN 透传）**：
-  - 即使网关先启动、用户中途才开启 Clash Verge TUN，中继在遇到未命中本机 Fake-IP 池的 `198.18.x.x` 连接时，会优先通过 `realLookup` 反查上游 DNS 还原真实域名（如 `captive.apple.com`），其次在检测到宿主机 TUN 重叠时透传交由上游代理/TUN 解析，不再误杀连接。
-  - `watchConfig` 每 10 秒自动同步宿主机 TUN 检测状态。
-- **诊断中心、Agent Skill 与 FAQ 同步**：
-  - `/api/stats` 新增 `host_tun` 状态字段，macOS App **「设置 → 网络诊断」** 与一键诊断报告直观展示 TUN 共存与网段避让状态。
-  - 同步更新内置与导出的官方 Agent Skill（`SKILL.md`、`references/commands.md`、`scripts/gateway_inspect.py`）及 [常见问题](https://github.com/Tght1211/lan-proxy-gateway/blob/v4.6.2/docs/faq.md)。
+### 1. 原生链式代理与多出口分流（Go 内核 + CLI + TUI + macOS App）
+- **命名扩展 / 链式出口（`egress.upstreams`）**：
+  - 支持配置多个命名二次出口，覆盖 `HTTP`、`HTTPS (TLS)` 与 `SOCKS5` 协议，支持 Basic 认证、`tls: true` 与 `skip_cert_verify: true`。
+  - 支持两种转发模式：`via: proxy`（**两跳链式转发**：先经主代理再连落地节点）与 `via: direct`（本机直连该落地节点）。
+  - 路由规则新增 `proxy:<节点名>` 动作（如 `action: proxy:cc`），透明网关（局域网设备）与显式 HTTP/PAC/本机代理双通路共享同一套路由表与出口遥测。
+- **链式节点失效自动降级回主代理**：
+  - 当命名链式落地节点拨号超时或宕机时，透明中继与显式代理都会自动降级回主代理兜底，在连接记录中标记 `Fallback` 并显示实际出口为主代理地址，避免 AI 服务断连，同时不会静默回退到直连或污染直连自动学习。
+- **全端同步（CLI / 交互式 TUI / macOS App）**：
+  - **CLI**：新增 `gateway egress upstreams add / list / remove / test <节点名>` 与 `gateway status` 链式出口展示，`test` 会真实走通链路并返回延迟、公网落地 IP、地区与 ISP；有分流规则引用时自动阻止误删。
+  - **交互式 TUI**：主菜单新增 **`5  链式出口管理`**，支持交互式新增/测试/删除，并内置「一键将 16 个常用 AI 域名切到指定链式出口」。
+  - **macOS App**：
+    - 「配置规则」新增 **「链式出口」** 标签页，支持**粘贴 Clash YAML 一键解析导入**与实时连通性 / 落地 IP 测试。
+    - 「分流规则」编辑器（单条规则、分组批量动作与文本模式 `PROXY:<节点名>`）全面支持选择链式出口，内置 **「AI 链式分流模板」** 一键添加。
+    - 「流量记录 → 实时连接」新增金色 **`链式·<代号>`** 标签，一目了然区分链式出口与蓝色 `PROXY` 主代理。
+
+### 2. 本机系统代理一键接管与定时守卫
+- 新增 `gateway local-proxy` CLI、`/api/local-proxy` 接口与 macOS App 侧边栏 / 顶部状态栏 / 网络总览快捷开关，可一键将本机 macOS 系统代理指向网关内置 HTTP 代理端口（不修改上游代理设置）。
+- 内置每 15 秒系统代理守卫，检测并提示其他代理客户端抢占冲突，按需自动恢复本机系统代理指向。
+
+### 3. macOS 互联网共享网桥并存透明接管
+- 在主网 `en*` 静态透明网关模式下，自动检测活跃的 macOS 互联网共享网桥（含 Wi-Fi 共享给有线 `en0` / `bridge100` 场景，如 Mac mini 网线直连共享给 PS5），同步挂载高优先级 PF 锚点 `com.apple/000.lan-proxy-gateway`，并与主网原有静态网关设备完全共存。
+- 后台守护进程每 10 秒自动巡检网桥状态并热同步 PF 规则，停止服务时安全保留系统共享所需状态。
+
+### 4. macOS 客户端稳定性与界面视觉优化
+- **彻底修复关闭主窗口后点击图标 / 菜单栏打不开的问题**：改用单主窗 `Window` 场景并接入 `NSApplicationDelegate.applicationShouldHandleReopen` 与 `openWindow(id: "main")` 统一唤醒逻辑；无论关闭主窗还是最小化，点击 Dock、应用程序图标或状态栏「打开控制台」均可立即拉起。
+- **显著降低后台常驻内存与 CPU 占用**：状态栏图标改为静态缓存，菜单改为 `NSMenuDelegate.menuNeedsUpdate` 按需构建，消除每 3 秒后台重复重建菜单与位图的开销。
+- **网络总览与侧边栏排版重构**：
+  - 将总览中间状态栏重构为上下两行结构化面板：第一行完整单行展示 39 位 IPv6 出口地址、归属地胶囊与 PAC/本机代理快捷入口；第二行展示核心组件健康计数、自适应流式组件胶囊与故障兜底下拉策略。
+  - 左上角版本号改为紧凑单行胶囊（悬停显示完整构建号），不再折行或挤压品牌标题。
 
 ## 升级说明
 
-- **正在同时使用 Clash Verge / Mihomo TUN 模式的用户**：升级至 v4.6.2 后点击「更新并重启核心」，即可自动启用 `198.19.0.0/16` 独立 Fake-IP 网段与 TUN 共存。
-- **注意**：当宿主机开启 TUN 模式时，本网关判定为「本机直连（`DIRECT`）」的流量发出后仍会经宿主机 TUN 规则路由；若希望直连完全绕过代理软件，可关闭 TUN 改用系统代理。
+- **macOS 桌面端用户**：下载新版通用 DMG 拖入「应用程序」覆盖安装并启动后，点击左下角 **「重启」**（或「更新并重启核心」）即可将内置的最新版 `gateway` 核心同步更新到 `/usr/local/bin/gateway`，保留全部现有配置与规则。
+- **Linux / 命令行用户**：替换新版 `gateway` 二进制后重启守护进程即可，旧版 v4 配置完全向下兼容。
 
 ## 验证范围
 
-- Go 全量竞态测试 `go test -race ./...` 通过（含新增 `TestParseRouteInterface`、`TestResolveHostTUNStatus`、`TestRefreshHostTUNMidSession`、`TestServerFakeIPFallbackToRealLookup`、`TestServerFakeIPForeignTUNPassthrough` 与 `inspect_test.py` 的 `host_tun` 裁剪测试）。
-- macOS Swift 模型测试（`./macos/test-models.sh`）通过，GitHub Actions `macos-15` 全平台打包与校验通过。
+- Go 全量竞态测试 `go test -race ./...` 全部通过（含新增 2 跳 HTTPS+TLS+认证链式代理、链式降级主代理、命名节点配置校验、本机系统代理守卫与交互式 TUI 单元测试）。
+- macOS Swift 原生测试（`./macos/test-models.sh`）全部通过。
+- Linux ARM64 二进制在 Alpine 3.22 Docker 容器（真实 `iptables` + `ip_forward`）通过全部 `smoke`（28 项）与新增 `chained`（10 项）端到端审计验证。

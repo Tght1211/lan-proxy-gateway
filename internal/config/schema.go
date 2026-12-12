@@ -10,9 +10,16 @@ const DefaultDNSPort = 1053
 
 // Egress modes.
 const (
-	EgressDirect = "direct"
-	EgressProxy  = "proxy"
-	RouteReject  = "reject"
+	EgressDirect      = "direct"
+	EgressProxy       = "proxy"
+	RouteReject       = "reject"
+	ProxyActionPrefix = "proxy:"
+)
+
+// Named upstream chaining modes.
+const (
+	UpstreamViaDirect = "direct"
+	UpstreamViaProxy  = "proxy"
 )
 
 const (
@@ -92,11 +99,12 @@ type GatewayConfig struct {
 
 // EgressConfig decides where relayed traffic exits.
 type EgressConfig struct {
-	Mode  string      `yaml:"mode"` // direct | proxy
-	Proxy ProxyConfig `yaml:"proxy"`
+	Mode      string          `yaml:"mode"` // direct | proxy
+	Proxy     ProxyConfig     `yaml:"proxy"`
+	Upstreams []NamedUpstream `yaml:"upstreams,omitempty"`
 }
 
-// ProxyConfig is the single upstream proxy used when Mode=proxy.
+// ProxyConfig is the primary upstream proxy used when Mode=proxy.
 // Users who need protocols (VLESS/...) run their own clash/sing-box and
 // point this at its local mixed port.
 type ProxyConfig struct {
@@ -107,15 +115,84 @@ type ProxyConfig struct {
 	Password string `yaml:"password,omitempty"`
 }
 
+// NamedUpstream is an optional secondary or chained proxy that routing rules
+// can target via action="proxy:<name>". When Via="proxy", connections dial
+// this node through the primary upstream proxy (e.g. local :7897 -> clean
+// HTTPS landing node for AI domains).
+type NamedUpstream struct {
+	Name           string `yaml:"name" json:"name"`
+	Type           string `yaml:"type" json:"type"` // http | socks5
+	Host           string `yaml:"host" json:"host"`
+	Port           int    `yaml:"port" json:"port"`
+	Username       string `yaml:"username,omitempty" json:"username,omitempty"`
+	Password       string `yaml:"password,omitempty" json:"password,omitempty"`
+	TLS            bool   `yaml:"tls,omitempty" json:"tls,omitempty"`
+	SkipCertVerify bool   `yaml:"skip_cert_verify,omitempty" json:"skip_cert_verify,omitempty"`
+	Via            string `yaml:"via,omitempty" json:"via,omitempty"` // direct | proxy
+}
+
+// ParseProxyAction extracts the named upstream from a "proxy:<name>" rule action.
+func ParseProxyAction(action string) (string, bool) {
+	if len(action) <= len(ProxyActionPrefix) || action[:len(ProxyActionPrefix)] != ProxyActionPrefix {
+		return "", false
+	}
+	return action[len(ProxyActionPrefix):], true
+}
+
+// ProxyAction formats the routing action targeting a named upstream.
+func ProxyAction(name string) string {
+	return ProxyActionPrefix + name
+}
+
+// IsValidUpstreamName checks whether name is a safe identifier for proxy:<name>.
+func IsValidUpstreamName(name string) bool {
+	if len(name) == 0 || len(name) > 32 {
+		return false
+	}
+	switch name {
+	case EgressProxy, EgressDirect, RouteReject, "all":
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
 // HTTPProxyConfig exposes an explicit HTTP/HTTPS proxy to LAN clients.
 // This authentication is separate from the upstream proxy credentials.
 type HTTPProxyConfig struct {
-	Enabled       bool     `yaml:"enabled" json:"enabled"`
-	Port          int      `yaml:"port" json:"port"`
-	Auth          string   `yaml:"auth" json:"auth"` // none | basic
-	Username      string   `yaml:"username,omitempty" json:"username"`
-	Password      string   `yaml:"password,omitempty" json:"password"`
-	AuthBypassIPs []string `yaml:"auth_bypass_ips,omitempty" json:"auth_bypass_ips,omitempty"`
+	Enabled          bool     `yaml:"enabled" json:"enabled"`
+	Port             int      `yaml:"port" json:"port"`
+	Auth             string   `yaml:"auth" json:"auth"` // none | basic
+	Username         string   `yaml:"username,omitempty" json:"username"`
+	Password         string   `yaml:"password,omitempty" json:"password"`
+	AuthBypassIPs    []string `yaml:"auth_bypass_ips,omitempty" json:"auth_bypass_ips,omitempty"`
+	LocalSystemProxy *bool    `yaml:"local_system_proxy,omitempty" json:"local_system_proxy,omitempty"`
+	SystemProxyGuard *bool    `yaml:"system_proxy_guard,omitempty" json:"system_proxy_guard,omitempty"`
+}
+
+func BoolPtr(v bool) *bool { return &v }
+
+// LocalSystemProxyEnabled returns whether the host OS system proxy should
+// point at this gateway's HTTP proxy by default. Unset defaults to Enabled.
+func (p HTTPProxyConfig) LocalSystemProxyEnabled() bool {
+	if p.LocalSystemProxy != nil {
+		return *p.LocalSystemProxy
+	}
+	return p.Enabled
+}
+
+// SystemProxyGuardEnabled returns whether the daemon should periodically verify
+// and restore the host OS system proxy when LocalSystemProxyEnabled is true.
+func (p HTTPProxyConfig) SystemProxyGuardEnabled() bool {
+	if p.SystemProxyGuard != nil {
+		return *p.SystemProxyGuard
+	}
+	return true
 }
 
 // DNSConfig controls the LAN DNS service.
@@ -142,7 +219,13 @@ func Default() *Config {
 	return &Config{
 		Version:   Version,
 		Routing:   RoutingConfig{Rules: DefaultRoutingRules()},
-		HTTPProxy: HTTPProxyConfig{Port: 17894, Auth: "none"},
+		HTTPProxy: HTTPProxyConfig{
+			Enabled:          true,
+			Port:             17894,
+			Auth:             "none",
+			LocalSystemProxy: BoolPtr(true),
+			SystemProxyGuard: BoolPtr(true),
+		},
 		Gateway: GatewayConfig{
 			Enabled: true,
 		},

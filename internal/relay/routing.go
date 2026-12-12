@@ -6,10 +6,18 @@ import (
 )
 
 const (
-	RouteProxy  = "proxy"
-	RouteDirect = "direct"
-	RouteReject = "reject"
+	RouteProxy        = "proxy"
+	RouteDirect       = "direct"
+	RouteReject       = "reject"
+	RouteProxyPrefix  = "proxy:"
 )
+
+// NamedDialer pairs a secondary/chained proxy dialer with a display endpoint
+// label recorded in connection telemetry and usage history.
+type NamedDialer struct {
+	Dialer   Dialer
+	Endpoint string
+}
 
 type RouteRule struct {
 	Type   string
@@ -26,16 +34,40 @@ type routingPolicy struct {
 	defaultAction string
 	direct        Dialer
 	proxy         Dialer
+	named         map[string]NamedDialer
 	rules         []compiledRule
+}
+
+type routeDecision struct {
+	dialer        Dialer
+	viaProxy      bool
+	rejected      bool
+	matchedRule   bool
+	upstreamName  string
+	proxyEndpoint string
 }
 
 // BuildRoutingPolicy constructs a routingPolicy from the given parameters.
 // Exported so the daemon can share the same policy with both TCP and UDP relays.
 func BuildRoutingPolicy(defaultAction string, direct, proxy Dialer, rules []RouteRule) *routingPolicy {
+	return BuildRoutingPolicyWithNamed(defaultAction, direct, proxy, nil, rules)
+}
+
+// BuildRoutingPolicyWithNamed constructs a routingPolicy that also resolves
+// named secondary/chained proxy actions ("proxy:<name>").
+func BuildRoutingPolicyWithNamed(defaultAction string, direct, proxy Dialer, named map[string]NamedDialer, rules []RouteRule) *routingPolicy {
+	var copied map[string]NamedDialer
+	if len(named) > 0 {
+		copied = make(map[string]NamedDialer, len(named))
+		for k, v := range named {
+			copied[strings.ToLower(strings.TrimSpace(k))] = v
+		}
+	}
 	return &routingPolicy{
 		defaultAction: defaultAction,
 		direct:        direct,
 		proxy:         proxy,
+		named:         copied,
 		rules:         compileRules(rules),
 	}
 }
@@ -63,6 +95,11 @@ func compileRules(rules []RouteRule) []compiledRule {
 // (false = default action decided), which the caller uses to gate proxy→direct
 // fallback retries.
 func (p *routingPolicy) selectDialer(srcIP, host string, ip netip.Addr) (Dialer, bool, bool, bool) {
+	dec := p.selectRoute(srcIP, host, ip)
+	return dec.dialer, dec.viaProxy, dec.rejected, dec.matchedRule
+}
+
+func (p *routingPolicy) selectRoute(srcIP, host string, ip netip.Addr) routeDecision {
 	action := p.defaultAction
 	matchedRule := false
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
@@ -71,7 +108,7 @@ func (p *routingPolicy) selectDialer(srcIP, host string, ip netip.Addr) (Dialer,
 	// an earlier domain/IP rule.
 	for _, c := range p.rules {
 		if c.rule.Type == "src-ip" && c.rule.Value == srcIP {
-			return p.selectAction(c.rule.Action, true)
+			return p.selectActionRoute(c.rule.Action, true)
 		}
 	}
 	for _, c := range p.rules {
@@ -95,19 +132,37 @@ func (p *routingPolicy) selectDialer(srcIP, host string, ip netip.Addr) (Dialer,
 			break
 		}
 	}
-	return p.selectAction(action, matchedRule)
+	return p.selectActionRoute(action, matchedRule)
 }
 
-func (p *routingPolicy) selectAction(action string, matchedRule bool) (Dialer, bool, bool, bool) {
-	switch action {
-	case RouteReject:
-		return nil, false, true, matchedRule
-	case RouteProxy:
+func (p *routingPolicy) selectActionRoute(action string, matchedRule bool) routeDecision {
+	switch {
+	case action == RouteReject:
+		return routeDecision{rejected: true, matchedRule: matchedRule}
+	case strings.HasPrefix(action, RouteProxyPrefix):
+		name := strings.TrimPrefix(action, RouteProxyPrefix)
+		if nd, ok := p.named[name]; ok && nd.Dialer != nil {
+			ep := nd.Endpoint
+			if ep == "" {
+				ep = action
+			}
+			return routeDecision{
+				dialer:        nd.Dialer,
+				viaProxy:      true,
+				matchedRule:   matchedRule,
+				upstreamName:  name,
+				proxyEndpoint: ep,
+			}
+		}
 		if p.proxy != nil {
-			return p.proxy, true, false, matchedRule
+			return routeDecision{dialer: p.proxy, viaProxy: true, matchedRule: matchedRule}
+		}
+	case action == RouteProxy:
+		if p.proxy != nil {
+			return routeDecision{dialer: p.proxy, viaProxy: true, matchedRule: matchedRule}
 		}
 	}
-	return p.direct, false, false, matchedRule
+	return routeDecision{dialer: p.direct, matchedRule: matchedRule}
 }
 
 // matchType returns the type of the first rule matching the given connection,

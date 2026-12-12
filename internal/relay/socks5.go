@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -10,25 +11,63 @@ import (
 	"time"
 )
 
+// SOCKS5Options configures a SOCKS5 proxy dialer, including optional TLS
+// transport and an outer Forward dialer for chained proxies.
+type SOCKS5Options struct {
+	Addr           string
+	Username       string
+	Password       string
+	TLS            bool
+	SkipCertVerify bool
+	ServerName     string
+	Timeout        time.Duration
+	Forward        Dialer
+}
+
 // NewSOCKS5Dialer dials targets through a SOCKS5 proxy (RFC 1928, optional
 // username/password auth per RFC 1929). Domain names are passed to the proxy
 // unresolved (ATYP=DOMAIN) so the proxy resolves remotely.
 func NewSOCKS5Dialer(addr, username, password string, timeout time.Duration) Dialer {
+	return NewSOCKS5DialerWithOptions(SOCKS5Options{
+		Addr:     addr,
+		Username: username,
+		Password: password,
+		Timeout:  timeout,
+	})
+}
+
+// NewSOCKS5DialerWithOptions builds a SOCKS5 proxy dialer that can optionally
+// tunnel through an outer Forward dialer and/or TLS.
+func NewSOCKS5DialerWithOptions(opts SOCKS5Options) Dialer {
+	timeout := opts.Timeout
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	fwd := opts.Forward
+	if fwd == nil {
+		fwd = &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
+	}
 	return &socks5Dialer{
-		addr:     addr,
-		username: username,
-		password: password,
-		timeout:  timeout,
-		forward:  &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second},
+		addr:           opts.Addr,
+		username:       opts.Username,
+		password:       opts.Password,
+		tlsEnabled:     opts.TLS,
+		skipCertVerify: opts.SkipCertVerify,
+		serverName:     opts.ServerName,
+		timeout:        timeout,
+		forward:        fwd,
 	}
 }
 
 type socks5Dialer struct {
-	addr     string
-	username string
-	password string
-	timeout  time.Duration
-	forward  *net.Dialer
+	addr           string
+	username       string
+	password       string
+	tlsEnabled     bool
+	skipCertVerify bool
+	serverName     string
+	timeout        time.Duration
+	forward        Dialer
 }
 
 func (d *socks5Dialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -45,6 +84,24 @@ func (d *socks5Dialer) DialContext(ctx context.Context, network, addr string) (n
 	}
 	finishHandshake := boundHandshake(ctx, conn, timeout)
 	defer finishHandshake()
+
+	if d.tlsEnabled {
+		serverName := d.serverName
+		if serverName == "" {
+			if host, _, splitErr := net.SplitHostPort(d.addr); splitErr == nil {
+				serverName = host
+			}
+		}
+		tlsConn := tls.Client(conn, &tls.Config{
+			ServerName:         serverName,
+			InsecureSkipVerify: d.skipCertVerify,
+		})
+		if err := tlsConn.HandshakeContext(ctx); err != nil {
+			conn.Close()
+			return nil, fmt.Errorf("socks5: 代理 %s TLS 握手失败: %w", d.addr, err)
+		}
+		conn = tlsConn
+	}
 	if err := d.handshake(conn, addr); err != nil {
 		conn.Close()
 		return nil, err

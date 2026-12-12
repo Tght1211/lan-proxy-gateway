@@ -24,6 +24,17 @@ func TestHTTPProxyValidation(t *testing.T) {
 	if cfg.HTTPProxy.Enabled || cfg.HTTPProxy.Auth != "none" || cfg.HTTPProxy.Port != 17894 {
 		t.Fatalf("unexpected migration defaults: %+v", cfg.HTTPProxy)
 	}
+	fresh := Default()
+	if !fresh.HTTPProxy.Enabled || !fresh.HTTPProxy.LocalSystemProxyEnabled() || !fresh.HTTPProxy.SystemProxyGuardEnabled() {
+		t.Fatalf("expected fresh Default() to enable http proxy, local system proxy, and guard: %+v", fresh.HTTPProxy)
+	}
+	upgraded, err := Parse([]byte("version: 4\nhttp_proxy:\n  enabled: true\n  port: 17890\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !upgraded.HTTPProxy.LocalSystemProxyEnabled() || !upgraded.HTTPProxy.SystemProxyGuardEnabled() {
+		t.Fatalf("expected upgraded enabled http_proxy to default local system proxy & guard on: %+v", upgraded.HTTPProxy)
+	}
 }
 
 func TestHTTPProxyAuthBypassValidation(t *testing.T) {

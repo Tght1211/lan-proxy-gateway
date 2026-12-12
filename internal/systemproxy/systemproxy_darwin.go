@@ -70,6 +70,69 @@ func enable(mode Mode, host string, port int) error {
 	return firstErr
 }
 
+func enableLocalHTTP(host string, port int) error {
+	services, err := networkServices()
+	if err != nil {
+		return err
+	}
+	portText := strconv.Itoa(port)
+	var firstErr error
+	var succeeded int
+	for _, service := range services {
+		commands := [][]string{
+			{"-setwebproxy", service, host, portText, "off"},
+			{"-setsecurewebproxy", service, host, portText, "off"},
+			{"-setwebproxystate", service, "on"},
+			{"-setsecurewebproxystate", service, "on"},
+			{"-setsocksfirewallproxystate", service, "off"},
+		}
+		serviceFailed := false
+		for _, command := range commands {
+			if err := runNetworkSetup(command...); err != nil {
+				serviceFailed = true
+				if firstErr == nil {
+					firstErr = err
+				}
+			}
+		}
+		if !serviceFailed {
+			succeeded++
+			existing := readBypassDomains(service)
+			merged := mergeBypassDomains(existing, defaultLocalBypassDomains)
+			args := append([]string{"-setproxybypassdomains", service}, merged...)
+			_ = runNetworkSetup(args...)
+		}
+	}
+	if succeeded == 0 && firstErr != nil {
+		return firstErr
+	}
+	return nil
+}
+
+func disableMatching(host string, port int) (bool, error) {
+	services, err := networkServices()
+	if err != nil {
+		return false, err
+	}
+	var firstErr error
+	changed := false
+	for _, service := range services {
+		if proxy, ok := readProxy("-getwebproxy", service); ok && proxy.Enabled && hostMatches(proxy.Host, host) && proxy.Port == port {
+			changed = true
+			if err := runNetworkSetup("-setwebproxystate", service, "off"); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+		if proxy, ok := readProxy("-getsecurewebproxy", service); ok && proxy.Enabled && hostMatches(proxy.Host, host) && proxy.Port == port {
+			changed = true
+			if err := runNetworkSetup("-setsecurewebproxystate", service, "off"); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	return changed, firstErr
+}
+
 func disable() error {
 	services, err := networkServices()
 	if err != nil {
@@ -84,6 +147,22 @@ func disable() error {
 		}
 	}
 	return firstErr
+}
+
+func effective() (EffectiveStatus, error) {
+	out, err := exec.Command("scutil", "--proxy").Output()
+	if err != nil {
+		return EffectiveStatus{}, fmt.Errorf("scutil --proxy: %w", err)
+	}
+	return parseScutilProxyOutput(string(out)), nil
+}
+
+func readBypassDomains(service string) []string {
+	out, err := exec.Command("networksetup", "-getproxybypassdomains", service).Output()
+	if err != nil {
+		return nil
+	}
+	return parseBypassDomainsOutput(string(out))
 }
 
 func get() (Status, error) {

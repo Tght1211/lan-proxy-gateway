@@ -56,8 +56,11 @@ func (rt *daemonRuntime) syncHTTPProxy(cfg *config.Config) error {
 	p := cfg.HTTPProxy
 	if !p.Enabled {
 		if rt.httpProxy != nil {
+			oldPort := rt.httpProxyPort
 			_ = rt.httpProxy.Close()
 			rt.httpProxy = nil
+			rt.httpProxyPort = 0
+			_, _ = disableMatchingProxy("127.0.0.1", oldPort)
 		}
 		return nil
 	}
@@ -78,11 +81,18 @@ func (rt *daemonRuntime) syncHTTPProxy(cfg *config.Config) error {
 		relaySrv, _, _ := rt.services()
 		return relaySrv.DialExplicit(ctx, src, target)
 	}, credentials)
+	oldPort := rt.httpProxyPort
+	hadListener := rt.httpProxy != nil
 	if rt.httpProxy != nil {
 		_ = rt.httpProxy.Close()
 	}
 	rt.httpProxy = srv
 	rt.httpProxyPort = p.Port
+	if hadListener && oldPort > 0 && oldPort != p.Port {
+		if eff, err := effectiveSystemProxy(); err == nil && eff.MatchesLocalHTTP(oldPort) {
+			_ = enableLocalHTTPProxy("127.0.0.1", p.Port)
+		}
+	}
 	go func() {
 		if err := srv.Serve(ln); err != nil {
 			rt.eventCh <- serviceEvent{name: "http-proxy", err: err}

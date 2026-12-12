@@ -193,6 +193,12 @@ func (s *Server) SetRouting(defaultAction string, direct, proxy Dialer, rules []
 	s.routing.Store(BuildRoutingPolicy(defaultAction, direct, proxy, rules))
 }
 
+// SetRoutingWithNamed atomically replaces the routing policy including named
+// secondary/chained proxy dialers.
+func (s *Server) SetRoutingWithNamed(defaultAction string, direct, proxy Dialer, named map[string]NamedDialer, rules []RouteRule) {
+	s.routing.Store(BuildRoutingPolicyWithNamed(defaultAction, direct, proxy, named, rules))
+}
+
 // SetFakeIP installs (or with nil prefix, removes) fake-ip domain lookup.
 func (s *Server) SetFakeIP(prefix *netip.Prefix, lookup func(netip.Addr) (string, bool)) {
 	if prefix == nil || lookup == nil {
@@ -352,16 +358,27 @@ func (s *Server) handle(client *net.TCPConn) {
 	viaProxy := s.viaProxy.Load()
 	rejected := false
 	matchedRule := false
+	upstreamName := ""
+	proxyEndpoint := ""
 	var fallbackDialer Dialer
+	chainFallbackToProxy := false
 	deviceOverride := false
 	var policy *routingPolicy
 	if policy = s.routing.Load(); policy != nil {
-		dialer, viaProxy, rejected, matchedRule = policy.selectDialer(srcIP, routeHost, dstIP)
+		dec := policy.selectRoute(srcIP, routeHost, dstIP)
+		dialer, viaProxy, rejected, matchedRule = dec.dialer, dec.viaProxy, dec.rejected, dec.matchedRule
+		upstreamName, proxyEndpoint = dec.upstreamName, dec.proxyEndpoint
 		// src-ip device override fixes the egress; skip all fallback/health.
 		deviceOverride = matchedRule && srcIP != "" && policy.matchType(srcIP, routeHost, dstIP) == "src-ip"
+		if upstreamName != "" && policy.proxy != nil {
+			// Named/chained upstream degrades to the primary proxy if the secondary
+			// node is unreachable, instead of failing hard or leaking to direct.
+			fallbackDialer = policy.proxy
+			chainFallbackToProxy = true
+		}
 		// 默认出口是代理且未命中显式规则时，根据 proxy_failure 策略决定回退行为。
 		failAction, _ := s.proxyFailAction.Load().(string)
-		if viaProxy && !matchedRule && !deviceOverride && policy.direct != nil {
+		if viaProxy && !matchedRule && !deviceOverride && upstreamName == "" && policy.direct != nil {
 			switch failAction {
 			case "reject":
 				// fail-closed: 代理失败则拒绝连接，不回退直连
@@ -386,10 +403,10 @@ func (s *Server) handle(client *net.TCPConn) {
 
 	// Global proxy outage failover: when health monitoring marks the upstream
 	// proxy down and proxy_failure.action allows direct failover, route all
-	// non-rejected proxy traffic directly (including matched/learned rules)
-	// and skip dead-proxy retries until health recovers.
+	// non-rejected primary-proxy traffic directly (never silently leak explicit
+	// named/chained proxy rules to direct).
 	proxyOutageDirect := s.monitor.isDown() && s.proxyFailoverAllowed() && policy != nil && policy.direct != nil
-	if proxyOutageDirect && viaProxy {
+	if proxyOutageDirect && viaProxy && upstreamName == "" {
 		dialer = policy.direct
 		fallbackDialer = nil
 		viaProxy = false
@@ -401,8 +418,8 @@ func (s *Server) handle(client *net.TCPConn) {
 	if directFirst {
 		dialer, fallbackDialer, viaProxy = policy.direct, policy.proxy, false
 	}
-	// Legacy recovery applies only to proxy-first connections.
-	eligible := fallbackDialer != nil && !directFirst
+	// Legacy recovery applies only to primary proxy-first connections.
+	eligible := fallbackDialer != nil && !directFirst && !chainFallbackToProxy
 	adaptiveEligible := eligible && policy != nil && !deviceOverride && viaProxy && policy.direct != nil
 	if adaptiveEligible && s.deviceHealth.directDecision(srcIP, time.Now()) {
 		dialer = policy.direct
@@ -446,7 +463,9 @@ func (s *Server) handle(client *net.TCPConn) {
 	fellBack := false
 	if err != nil && fallbackDialer != nil && (!directFirst || allowResponseProxy) {
 		firstErr := err
-		if directTest || directFirst {
+		if chainFallbackToProxy {
+			s.logger.Info("链式代理节点拨号失败，降级到主代理", "src", client.RemoteAddr(), "target", target, "upstream", upstreamName, "err", firstErr)
+		} else if directTest || directFirst {
 			s.logger.Info("直连测试拨号失败，回退代理", "src", client.RemoteAddr(), "target", target, "err", firstErr)
 		} else {
 			s.logger.Info("代理拨号失败，尝试直连回退", "src", client.RemoteAddr(), "target", target, "err", firstErr)
@@ -455,19 +474,27 @@ func (s *Server) handle(client *net.TCPConn) {
 			}
 		}
 		fallbackTarget := target
-		if directFirst {
+		fallbackTimeout := s.currentResponsePolicy().ProxyWait
+		if chainFallbackToProxy {
+			fallbackTimeout = 15 * time.Second
+			viaProxy = true
+		} else if directFirst {
 			// Preserve the observed domain for remote proxy resolution.
 			fallbackTarget = net.JoinHostPort(routeHost, strconv.Itoa(int(orig.Port())))
 			viaProxy = true
 		}
-		fallbackCtx, fallbackCancel := context.WithTimeout(context.Background(), s.currentResponsePolicy().ProxyWait)
+		fallbackCtx, fallbackCancel := context.WithTimeout(context.Background(), fallbackTimeout)
 		upstream, err = fallbackDialer.DialContext(fallbackCtx, "tcp", fallbackTarget)
 		fallbackCancel()
 		if directFirst && err != nil {
 			s.responseResult(routeHost, true, false, time.Now())
 		}
 		if err == nil {
-			if directTest || directFirst {
+			if chainFallbackToProxy {
+				fellBack = true
+				viaProxy = true
+				proxyEndpoint = ""
+			} else if directTest || directFirst {
 				learnedProxy = directFirst
 				viaProxy = true
 				directTest = false
@@ -502,7 +529,11 @@ func (s *Server) handle(client *net.TCPConn) {
 	}
 
 	observedHost := routeHost
-	tc := s.tracker.OpenWithEgress(srcIP, observedHost, int(orig.Port()), viaProxy, "tcp", upstream.RemoteAddr().String())
+	endpoint := upstream.RemoteAddr().String()
+	if viaProxy && proxyEndpoint != "" {
+		endpoint = proxyEndpoint
+	}
+	tc := s.tracker.OpenWithEgress(srcIP, observedHost, int(orig.Port()), viaProxy, "tcp", endpoint)
 	if fellBack || directTest || learnedProxy {
 		tc.MarkFallback()
 	}

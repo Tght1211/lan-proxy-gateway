@@ -47,6 +47,7 @@ func (a *App) Start(ctx context.Context) error {
 // it pointed at is going away.
 func (a *App) Stop() error {
 	var firstErr error
+	a.CleanupLocalSystemProxy()
 	if a.Plat != nil && a.Cfg.Gateway.AccessMode != "hotspot" {
 		if loopback, err := a.Plat.LocalDNSIsLoopback(); err == nil && loopback {
 			if err := a.Plat.RestoreLocalDNS(); err != nil && !errors.Is(err, platform.ErrNotSupported) {
@@ -146,6 +147,7 @@ func (a *App) Run(ctx context.Context) error {
 		return err
 	}
 	defer func() {
+		a.CleanupLocalSystemProxy()
 		rt.shutdown()
 		if err := rt.tracker.SaveHistory(); err != nil {
 			logger.Error("保存流量历史失败", "err", err)
@@ -169,6 +171,8 @@ func (a *App) Run(ctx context.Context) error {
 		}
 	})
 	a.StartSupervisor(ctx)
+	rt.initLocalSystemProxy(a)
+	go rt.startLocalProxyGuard(ctx, a)
 
 	// Monitor sub-service crashes; allow limited restarts before giving up.
 	const maxRestarts = 3

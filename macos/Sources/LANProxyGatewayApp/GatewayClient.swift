@@ -18,6 +18,12 @@ enum GatewayClientError: LocalizedError {
 }
 
 struct GatewayClient {
+    private static let loopbackSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.connectionProxyDictionary = [:]
+        return URLSession(configuration: config)
+    }()
+
     var bundledEngineURL: URL? {
         Bundle.main.resourceURL?.appendingPathComponent("gateway")
     }
@@ -72,7 +78,10 @@ struct GatewayClient {
             "/bin/cp \(shellQuote(source.path)) \(shellQuote(staged))",
             "/bin/chmod 755 \(shellQuote(staged))",
             "/bin/mv -f \(shellQuote(staged)) \(shellQuote(installed))",
-            "/bin/launchctl kickstart -k system/com.lan-proxy-gateway"
+            "(/usr/bin/env \(privilegedEnvironment()) \(shellQuote(installed)) stop >/dev/null 2>&1 || true)",
+            "(/bin/launchctl enable system/com.lan-proxy-gateway >/dev/null 2>&1 || true)",
+            "/bin/launchctl kickstart -k system/com.lan-proxy-gateway",
+            "/bin/sleep 1"
         ].joined(separator: " && ")
         return try await runPrivilegedShell(command).text
     }
@@ -94,7 +103,7 @@ struct GatewayClient {
         let token = try String(contentsOf: tokenURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.timeoutInterval = 2
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await Self.loopbackSession.data(for: request)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             throw GatewayClientError.commandFailed("核心服务状态接口暂时不可用。")
         }
@@ -143,6 +152,25 @@ struct GatewayClient {
 
     func setProxyFailAction(_ action: String) async throws -> String {
         try await output(arguments: ["egress", "fail-action", "--action", action], privileged: false)
+    }
+
+    func setUpstreams(_ upstreams: [NamedUpstreamInput]) async throws -> String {
+        let data = try JSONEncoder().encode(upstreams)
+        guard let json = String(data: data, encoding: .utf8) else {
+            throw GatewayClientError.invalidOutput("无法编码扩展出口节点")
+        }
+        return try await output(arguments: ["egress", "upstreams", "set", "--upstreams-json", json], privileged: false)
+    }
+
+    func testUpstream(_ upstream: NamedUpstreamInput) async throws -> UpstreamTestResult {
+        let data = try JSONEncoder().encode(upstream)
+        guard let json = String(data: data, encoding: .utf8) else {
+            throw GatewayClientError.invalidOutput("无法编码测试节点")
+        }
+        let resultData = try await run(arguments: ["egress", "upstreams", "test", "--upstream-json", json], privileged: false).data
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try decoder.decode(UpstreamTestResult.self, from: resultData)
     }
 
     func learningAction(_ action: String, host: String) async throws -> String {
@@ -248,11 +276,46 @@ struct GatewayClient {
         let token = try String(contentsOf: tokenURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.timeoutInterval = 10
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await Self.loopbackSession.data(for: request)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             throw GatewayClientError.commandFailed("NAT 诊断接口暂时不可用。")
         }
         return try JSONDecoder().decode(NATDiagResult.self, from: data)
+    }
+
+    func setLocalSystemProxy(enabled: Bool? = nil, guardEnabled: Bool? = nil, apiPort: Int, configFile: String) async throws -> LocalSystemProxyStatus {
+        let url = URL(string: "http://127.0.0.1:\(apiPort)/api/local-proxy")!
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        let tokenURL = URL(fileURLWithPath: configFile).deletingLastPathComponent().appendingPathComponent("api-token")
+        let token = try String(contentsOf: tokenURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        var payload: [String: Bool] = [:]
+        if let enabled { payload["enabled"] = enabled }
+        if let guardEnabled { payload["guard"] = guardEnabled }
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        request.timeoutInterval = 10
+        let (data, response) = try await Self.loopbackSession.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw GatewayClientError.commandFailed("核心服务接口无响应。")
+        }
+        if http.statusCode == 404 {
+            throw GatewayClientError.commandFailed("当前运行中的核心版本较旧，不支持一键本机系统代理；请先点击「重启」更新核心后再试。")
+        }
+        guard http.statusCode == 200 else {
+            let msg = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            throw GatewayClientError.commandFailed(msg.isEmpty ? "切换本机系统代理失败（HTTP \(http.statusCode)）。" : msg)
+        }
+        return try JSONDecoder().decode(LocalSystemProxyStatus.self, from: data)
+    }
+
+    func setLocalSystemProxyGuardFallback(_ enabled: Bool) async throws -> String {
+        try await output(arguments: ["local-proxy", "guard", enabled ? "on" : "off"], privileged: false)
+    }
+
+    func disableLocalSystemProxyFallback() async throws -> String {
+        try await output(arguments: ["local-proxy", "off"], privileged: true)
     }
 
     private func output(arguments: [String], privileged: Bool) async throws -> String {

@@ -52,6 +52,7 @@ func init() {
 		statusCmd,
 		serviceCmd,
 		systemProxyCmd,
+		localProxyCmd,
 		routingCmd,
 		httpProxyCmd,
 		updateCmd,

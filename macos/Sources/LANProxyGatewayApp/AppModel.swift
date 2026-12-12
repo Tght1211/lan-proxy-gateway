@@ -61,6 +61,7 @@ final class AppModel: ObservableObject {
     @Published var deviceLabels: [String: String] = [:]
     @Published var autoDeviceLabels: [String: String] = [:]
     @Published var isBusy = false
+    @Published var isTogglingLocalSystemProxy = false
     @Published var notice: String?
     @Published var errorMessage: String?
     @Published var coreUpgradeRecommended = false
@@ -132,6 +133,88 @@ final class AppModel: ObservableObject {
     var isDirectHealthy: Bool? {
         guard isRunning else { return nil }
         return stats?.health(for: "direct")?.healthy
+    }
+    var localSystemProxy: LocalSystemProxyStatus? {
+        stats?.localSystemProxy ?? status?.localSystemProxy
+    }
+    var isLocalSystemProxyEnabled: Bool {
+        localSystemProxy?.enabled == true
+    }
+    var localSystemProxyConflict: String? {
+        guard let lp = localSystemProxy, lp.conflict == true, let cur = lp.current?.nonEmpty else { return nil }
+        return cur
+    }
+    var localSystemProxyPort: Int {
+        localSystemProxy?.port ?? status?.httpProxy?.port ?? 17894
+    }
+    var localSystemProxyPortText: String {
+        String(localSystemProxyPort)
+    }
+    var isLocalProxyCoreOutdated: Bool {
+        isRunning && stats != nil && stats?.localSystemProxy == nil
+    }
+    var isLocalSystemProxyGuardEnabled: Bool {
+        localSystemProxy?.guardEnabled ?? true
+    }
+    var isLocalSystemProxyDesired: Bool {
+        localSystemProxy?.desired ?? (status?.httpProxy?.enabled == true)
+    }
+    var shouldShowLocalProxyConflictBanner: Bool {
+        guard isRunning, let lp = localSystemProxy, lp.supported else { return false }
+        if lp.repeatedConflict == true { return true }
+        return lp.desired == true && !lp.enabled
+    }
+
+    func setLocalSystemProxy(_ enabled: Bool) async {
+        guard !isTogglingLocalSystemProxy else { return }
+        if enabled && !isRunning {
+            errorMessage = "请先启动网关核心，再开启本机系统代理。"
+            return
+        }
+        isTogglingLocalSystemProxy = true
+        errorMessage = nil
+        defer { isTogglingLocalSystemProxy = false }
+        do {
+            if isRunning, let st = status {
+                let updated = try await client.setLocalSystemProxy(
+                    enabled: enabled,
+                    apiPort: st.ports.api,
+                    configFile: st.configFile
+                )
+                let port = updated.port ?? localSystemProxyPort
+                showNotice(updated.enabled ? "已开启本机系统代理 (127.0.0.1:\(port))" : "已关闭本机系统代理")
+            } else if !enabled {
+                _ = try await client.disableLocalSystemProxyFallback()
+                showNotice("已关闭本机系统代理")
+            }
+            await refresh(silent: true)
+        } catch {
+            errorMessage = error.localizedDescription
+            await refresh(silent: true)
+        }
+    }
+
+    func setLocalSystemProxyGuard(_ enabled: Bool) async {
+        guard !isTogglingLocalSystemProxy else { return }
+        isTogglingLocalSystemProxy = true
+        errorMessage = nil
+        defer { isTogglingLocalSystemProxy = false }
+        do {
+            if isRunning, let st = status {
+                _ = try await client.setLocalSystemProxy(
+                    guardEnabled: enabled,
+                    apiPort: st.ports.api,
+                    configFile: st.configFile
+                )
+            } else {
+                _ = try await client.setLocalSystemProxyGuardFallback(enabled)
+            }
+            showNotice(enabled ? "已开启系统代理定时守卫（每 15 秒检测防抢占）" : "已关闭系统代理定时守卫")
+            await refresh(silent: true)
+        } catch {
+            errorMessage = error.localizedDescription
+            await refresh(silent: true)
+        }
     }
 
     func refresh(silent: Bool = false) async {
@@ -356,6 +439,10 @@ final class AppModel: ObservableObject {
             if let hp = st.httpProxy {
                 lines.append("局域网 HTTP/PAC: \(hp.enabled ? "开" : "关") (端口 \(hp.port), 认证: \(hp.auth))")
             }
+            if let lp = localSystemProxy {
+                let lpDesc = lp.enabled ? "已开启 (127.0.0.1:\(lp.port ?? localSystemProxyPort))" : (lp.conflict == true ? "未开启（外部接管: \(lp.current ?? "未知")）" : "未开启")
+                lines.append("本机系统代理: \(lpDesc)")
+            }
             lines.append("分流规则数: \(st.routing?.count ?? 0)")
         }
         if let rt = stats {
@@ -383,6 +470,23 @@ final class AppModel: ObservableObject {
             lines.append("NAT 诊断: \(nat.natType) (公网 IP: \(nat.externalIP.isEmpty ? "未知" : nat.externalIP), UPnP: \(nat.upnp.available ? "可用" : "未检测到"), 双重 NAT: \(nat.doubleNAT ? "是" : "否"))")
         }
         return lines.joined(separator: "\n")
+    }
+
+    var namedUpstreams: [NamedUpstreamStatus] {
+        status?.upstreams ?? []
+    }
+
+    @discardableResult
+    func saveUpstreams(_ upstreams: [NamedUpstreamInput]) async -> Bool {
+        await performAsync("链式/扩展出口已更新") { try await self.client.setUpstreams(upstreams) }
+    }
+
+    func testUpstream(_ upstream: NamedUpstreamInput) async -> UpstreamTestResult {
+        do {
+            return try await client.testUpstream(upstream)
+        } catch {
+            return UpstreamTestResult(ok: false, name: upstream.name, via: upstream.via, latencyMS: nil, egressIdentity: nil, error: error.localizedDescription)
+        }
     }
 
     @discardableResult

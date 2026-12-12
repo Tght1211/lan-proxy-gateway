@@ -150,10 +150,18 @@ struct ConnectionsView: View {
                         .contextMenu { routingActions(for: item) }
                     }.width(min: 200, ideal: 290)
                     TableColumn("出口") { item in
-                        let badgeText = (item.fallback && !item.rejected)
-                            ? (item.viaProxy ? "回退代理" : "回退直连")
-                            : (item.rejected ? "REJECT" : (item.viaProxy ? "PROXY" : "DIRECT"))
-                        let badgeTint = item.rejected ? Theme.coral : (item.fallback ? Theme.yellow : (item.viaProxy ? Theme.cyan : Theme.lime))
+                        let chainName = chainedUpstreamName(for: item)
+                        let badgeText: String = {
+                            if item.fallback && !item.rejected {
+                                return item.viaProxy ? "回退代理" : "回退直连"
+                            }
+                            if item.rejected { return "REJECT" }
+                            if let chainName { return "链式·\(chainName)" }
+                            return item.viaProxy ? "PROXY" : "DIRECT"
+                        }()
+                        let badgeTint: Color = item.rejected
+                            ? Theme.coral
+                            : (item.fallback || chainName != nil ? Theme.yellow : (item.viaProxy ? Theme.cyan : Theme.lime))
                         Menu {
                             routingActions(for: item)
                         } label: {
@@ -171,7 +179,7 @@ struct ConnectionsView: View {
                         .fixedSize()
                         .disabled(model.isBusy || ConnectionRoutingShortcut(host: item.dstHost) == nil)
                         .help(routingHelp(for: item))
-                    }.width(82)
+                    }.width(98)
                     TableColumn("首响应") { item in
                         if let ms = item.responseMS, ms > 0 {
                             Text("\(ms) ms")
@@ -229,7 +237,11 @@ struct ConnectionsView: View {
         }
         Button {
             let time = connection.startedAt.formatted(date: .omitted, time: .standard)
-            let exitLabel = connection.rejected ? "REJECT" : (connection.viaProxy ? "PROXY" : "DIRECT")
+            let exitLabel: String = {
+                if connection.rejected { return "REJECT" }
+                if let chain = chainedUpstreamName(for: connection) { return "CHAIN:\(chain) (\(connection.proxyEndpoint ?? ""))" }
+                return connection.viaProxy ? "PROXY (\(connection.proxyEndpoint ?? ""))" : "DIRECT"
+            }()
             let ms = connection.responseMS.map { "\($0)ms" } ?? "--"
             let detail = "[\(time)] \(connection.srcIP) -> \(hostClean):\(connection.dstPort) | \(exitLabel) | \(connection.outcome.label) | 首响应 \(ms) | 流量 \(bytes(connection.up + connection.down))"
             model.copyToClipboard(detail, label: "连接详情")
@@ -252,13 +264,21 @@ struct ConnectionsView: View {
         }
     }
 
+    private func chainedUpstreamName(for connection: ConnectionInfo) -> String? {
+        guard connection.viaProxy, let ep = connection.proxyEndpoint?.nonEmpty else { return nil }
+        guard let range = ep.range(of: " · ") else { return nil }
+        let name = String(ep[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
+        return name.isEmpty ? nil : name
+    }
+
     private func routingHelp(for connection: ConnectionInfo) -> String {
+        let epDetail = connection.viaProxy ? (connection.proxyEndpoint?.nonEmpty.map { "当前出口：\($0)。" } ?? "") : ""
         guard let shortcut = ConnectionRoutingShortcut(host: connection.dstHost) else {
-            return "当前记录没有可保存的域名，不会把 IP 地址误存为域名规则。"
+            return "\(epDetail)当前记录没有可保存的域名，不会把 IP 地址误存为域名规则。"
         }
         let fallbackDetail = connection.fallback && !connection.rejected
-            ? (connection.viaProxy ? "此连接由直连回退到代理。" : "此连接由代理回退到直连。") : ""
-        return "\(fallbackDetail)点击切换并为 \(shortcut.host) 保存精确域名规则，不包含端口或子域名。适用于所有设备的新连接；设备策略仍优先，已有连接不变。"
+            ? (connection.viaProxy ? "此连接已自动降级到主代理。" : "此连接由代理回退到直连。") : ""
+        return "\(epDetail)\(fallbackDetail)点击切换并为 \(shortcut.host) 保存精确域名规则，不包含端口或子域名。适用于所有设备的新连接；设备策略仍优先，已有连接不变。"
     }
 
     private func outcomeColor(_ outcome: ConnectionOutcome) -> Color {

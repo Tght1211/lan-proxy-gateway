@@ -9,10 +9,19 @@ struct RoutingEditorFilter: Equatable {
     var isActive: Bool { !search.isEmpty || action != "all" || origin != "all" }
 
     func matches(_ rule: RoutingRule, group: String) -> Bool {
-        guard action == "all" || rule.action == action else { return false }
+        let actionMatches: Bool
+        if action == "all" {
+            actionMatches = true
+        } else if action == "proxy" {
+            actionMatches = rule.action == "proxy" || rule.action.hasPrefix("proxy:")
+        } else {
+            actionMatches = rule.action == action
+        }
+        guard actionMatches else { return false }
         guard origin == "all" || (origin == "learned" ? rule.learned : !rule.learned) else { return false }
         return search.isEmpty || group.localizedCaseInsensitiveContains(search) ||
-            rule.value.localizedCaseInsensitiveContains(search) || rule.type.localizedCaseInsensitiveContains(search)
+            rule.value.localizedCaseInsensitiveContains(search) || rule.type.localizedCaseInsensitiveContains(search) ||
+            rule.action.localizedCaseInsensitiveContains(search)
     }
 }
 
@@ -352,10 +361,17 @@ func parseRuleLines(_ text: String) -> (rules: [RoutingRule], skipped: [String])
         if parts.count < 3 {
             action = "proxy"
         } else {
-            switch parts[2].uppercased() {
-            case "DIRECT": action = "direct"
-            case "REJECT", "REJECT-DROP", "BLOCK": action = "reject"
-            default: action = "proxy"
+            let rawAction = parts[2].trimmingCharacters(in: .whitespaces)
+            let upper = rawAction.uppercased()
+            if upper == "DIRECT" {
+                action = "direct"
+            } else if upper == "REJECT" || upper == "REJECT-DROP" || upper == "BLOCK" {
+                action = "reject"
+            } else if upper.hasPrefix("PROXY:") {
+                let targetName = rawAction.dropFirst(6).trimmingCharacters(in: .whitespaces).lowercased()
+                action = targetName.isEmpty ? "proxy" : "proxy:\(targetName)"
+            } else {
+                action = "proxy"
             }
         }
         rules.append(RoutingRule(type: type, value: parts[1], action: action, group: currentGroup, learned: learned))
@@ -381,10 +397,15 @@ func serializeRuleLines(_ rules: [RoutingRule]) -> String {
         default: type = rule.type.uppercased()
         }
         let action: String
-        switch rule.action {
-        case "direct": action = "DIRECT"
-        case "reject": action = "REJECT"
-        default: action = "PROXY"
+        if rule.action == "direct" {
+            action = "DIRECT"
+        } else if rule.action == "reject" {
+            action = "REJECT"
+        } else if rule.action.hasPrefix("proxy:") {
+            let name = String(rule.action.dropFirst(6))
+            action = name.isEmpty ? "PROXY" : "PROXY:\(name)"
+        } else {
+            action = "PROXY"
         }
         lines.append("\(type),\(rule.value),\(action)\(rule.learned ? " # \(learnedRuleComment)" : "")")
     }

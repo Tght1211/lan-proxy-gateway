@@ -152,10 +152,11 @@ type daemonRuntime struct {
 
 	// mu guards the pointers swapped by restartService and the crash counter
 	// map, both read from API handler goroutines while the main loop writes.
-	httpMu        sync.Mutex
-	httpProxy     *httpproxy.Server
-	httpProxyPort int
-	mu            sync.RWMutex
+	httpMu          sync.Mutex
+	httpProxy       *httpproxy.Server
+	httpProxyPort   int
+	localProxyGuard localProxyGuardState
+	mu              sync.RWMutex
 	relay         *relay.Server
 	udpRelay      *relay.UDPRelay
 	dns           *dns.Server

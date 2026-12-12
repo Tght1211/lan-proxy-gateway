@@ -3,6 +3,7 @@ package relay
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"fmt"
 	"net"
@@ -10,24 +11,62 @@ import (
 	"time"
 )
 
+// HTTPConnectOptions configures an HTTP/HTTPS CONNECT proxy dialer, including
+// optional TLS transport and an outer Forward dialer for chained proxies.
+type HTTPConnectOptions struct {
+	Addr           string
+	Username       string
+	Password       string
+	TLS            bool
+	SkipCertVerify bool
+	ServerName     string
+	Timeout        time.Duration
+	Forward        Dialer
+}
+
 // NewHTTPConnectDialer dials targets through an HTTP proxy using the CONNECT
 // method. Domain names are passed to the proxy unresolved.
 func NewHTTPConnectDialer(addr, username, password string, timeout time.Duration) Dialer {
+	return NewHTTPConnectDialerWithOptions(HTTPConnectOptions{
+		Addr:     addr,
+		Username: username,
+		Password: password,
+		Timeout:  timeout,
+	})
+}
+
+// NewHTTPConnectDialerWithOptions builds an HTTP or HTTPS CONNECT proxy dialer
+// that can optionally tunnel through an outer Forward dialer.
+func NewHTTPConnectDialerWithOptions(opts HTTPConnectOptions) Dialer {
+	timeout := opts.Timeout
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	fwd := opts.Forward
+	if fwd == nil {
+		fwd = &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
+	}
 	return &httpConnectDialer{
-		addr:     addr,
-		username: username,
-		password: password,
-		timeout:  timeout,
-		forward:  &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second},
+		addr:           opts.Addr,
+		username:       opts.Username,
+		password:       opts.Password,
+		tlsEnabled:     opts.TLS,
+		skipCertVerify: opts.SkipCertVerify,
+		serverName:     opts.ServerName,
+		timeout:        timeout,
+		forward:        fwd,
 	}
 }
 
 type httpConnectDialer struct {
-	addr     string
-	username string
-	password string
-	timeout  time.Duration
-	forward  *net.Dialer
+	addr           string
+	username       string
+	password       string
+	tlsEnabled     bool
+	skipCertVerify bool
+	serverName     string
+	timeout        time.Duration
+	forward        Dialer
 }
 
 func (d *httpConnectDialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -44,6 +83,24 @@ func (d *httpConnectDialer) DialContext(ctx context.Context, network, addr strin
 	}
 	finishHandshake := boundHandshake(ctx, conn, timeout)
 	defer finishHandshake()
+
+	if d.tlsEnabled {
+		serverName := d.serverName
+		if serverName == "" {
+			if host, _, splitErr := net.SplitHostPort(d.addr); splitErr == nil {
+				serverName = host
+			}
+		}
+		tlsConn := tls.Client(conn, &tls.Config{
+			ServerName:         serverName,
+			InsecureSkipVerify: d.skipCertVerify,
+		})
+		if err := tlsConn.HandshakeContext(ctx); err != nil {
+			conn.Close()
+			return nil, fmt.Errorf("https: 代理 %s TLS 握手失败: %w", d.addr, err)
+		}
+		conn = tlsConn
+	}
 
 	req := &http.Request{
 		Method: http.MethodConnect,

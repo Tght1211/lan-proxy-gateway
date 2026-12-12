@@ -22,10 +22,12 @@ func (c *consoleUI) main(ctx context.Context) error {
 			c.screenGateway()
 		case "4":
 			c.screenLogs()
+		case "5":
+			c.screenUpstreams(ctx)
 		case "", "0", "q", "quit", "exit":
 			return nil
 		default:
-			warnC.Fprintln(c.out, "请输入 1-4，或 0 退出")
+			warnC.Fprintln(c.out, "请输入 1-5，或 0 退出")
 			c.pause()
 		}
 	}
@@ -53,6 +55,18 @@ func (c *consoleUI) drawMainMenu() {
 		warnC.Fprintf(c.out, "  代理状态读取失败: %v\n", err)
 	}
 
+	if len(status.Upstreams) > 0 {
+		names := make([]string, 0, len(status.Upstreams))
+		for _, u := range status.Upstreams {
+			tag := "直连"
+			if u.Via == config.UpstreamViaProxy {
+				tag = "链式"
+			}
+			names = append(names, fmt.Sprintf("%s(%s)", u.Name, tag))
+		}
+		fmt.Fprintf(c.out, "  链式出口: %s\n", strings.Join(names, ", "))
+	}
+
 	fmt.Fprintln(c.out)
 	if status.Running {
 		fmt.Fprintln(c.out, "  1  停止旁路由")
@@ -62,6 +76,7 @@ func (c *consoleUI) drawMainMenu() {
 	fmt.Fprintln(c.out, "  2  设置代理")
 	fmt.Fprintln(c.out, "  3  查看设备参数")
 	fmt.Fprintln(c.out, "  4  查看最近日志")
+	fmt.Fprintln(c.out, "  5  链式出口管理")
 	fmt.Fprintln(c.out, "  Q  退出")
 	titleC.Fprint(c.out, "\n选择：> ")
 }

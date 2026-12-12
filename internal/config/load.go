@@ -103,8 +103,12 @@ func Parse(data []byte) (*Config, error) {
 		return nil, fmt.Errorf("配置文件版本过旧(version=%d)，v4 需要重新初始化", probe.Version)
 	}
 	cfg := Default()
-	// Presets seed new configurations only; absent/empty rules in saved files stay empty.
+	// Presets seed new configurations only; absent/empty rules and omitted HTTP
+	// proxy sections in older saved files stay conservative.
 	cfg.Routing.Rules = nil
+	cfg.HTTPProxy.Enabled = false
+	cfg.HTTPProxy.LocalSystemProxy = nil
+	cfg.HTTPProxy.SystemProxyGuard = nil
 	if err := yaml.Unmarshal(data, cfg); err != nil {
 		return nil, fmt.Errorf("parse gateway.yaml: %w", err)
 	}
@@ -216,6 +220,23 @@ func Normalize(cfg *Config) {
 	if cfg.ProxyFailure.Action == "" {
 		cfg.ProxyFailure.Action = ProxyFailDirect
 	}
+	for i := range cfg.Egress.Upstreams {
+		u := &cfg.Egress.Upstreams[i]
+		u.Name = strings.ToLower(strings.TrimSpace(u.Name))
+		u.Type = strings.ToLower(strings.TrimSpace(u.Type))
+		if u.Type == "https" {
+			u.Type = ProxyTypeHTTP
+			u.TLS = true
+		}
+		if u.Type == "" {
+			u.Type = ProxyTypeHTTP
+		}
+		u.Host = strings.TrimSpace(u.Host)
+		u.Via = strings.ToLower(strings.TrimSpace(u.Via))
+		if u.Via == "" {
+			u.Via = UpstreamViaDirect
+		}
+	}
 	for i := range cfg.Routing.Rules {
 		cfg.Routing.Rules[i].Type = strings.ToLower(strings.TrimSpace(cfg.Routing.Rules[i].Type))
 		cfg.Routing.Rules[i].Value = strings.ToLower(strings.Trim(strings.TrimSpace(cfg.Routing.Rules[i].Value), "."))
@@ -282,6 +303,32 @@ func Validate(cfg *Config) error {
 			return fmt.Errorf("egress.proxy.port 不合法: %d", p.Port)
 		}
 	}
+	upstreamNames := make(map[string]struct{}, len(cfg.Egress.Upstreams))
+	for i, u := range cfg.Egress.Upstreams {
+		if !IsValidUpstreamName(u.Name) {
+			return fmt.Errorf("egress.upstreams[%d].name 不合法: %q（仅允许小写字母、数字、-、_，且不能使用保留名）", i, u.Name)
+		}
+		if _, dup := upstreamNames[u.Name]; dup {
+			return fmt.Errorf("egress.upstreams 存在重复节点名: %q", u.Name)
+		}
+		upstreamNames[u.Name] = struct{}{}
+		switch u.Type {
+		case ProxyTypeHTTP, ProxyTypeSOCKS5:
+		default:
+			return fmt.Errorf("egress.upstreams[%s].type 必须是 http/socks5，当前: %q", u.Name, u.Type)
+		}
+		if u.Host == "" || strings.ContainsAny(u.Host, " \t\r\n/") {
+			return fmt.Errorf("egress.upstreams[%s].host 不合法: %q", u.Name, u.Host)
+		}
+		if u.Port <= 0 || u.Port > 65535 {
+			return fmt.Errorf("egress.upstreams[%s].port 不合法: %d", u.Name, u.Port)
+		}
+		switch u.Via {
+		case UpstreamViaDirect, UpstreamViaProxy:
+		default:
+			return fmt.Errorf("egress.upstreams[%s].via 必须是 direct/proxy，当前: %q", u.Name, u.Via)
+		}
+	}
 	for _, port := range []struct {
 		name string
 		v    int
@@ -333,7 +380,13 @@ func Validate(cfg *Config) error {
 		switch rule.Action {
 		case EgressProxy, EgressDirect, RouteReject:
 		default:
-			return fmt.Errorf("routing.rules[%d].action 必须是 proxy/direct/reject", i)
+			if name, ok := ParseProxyAction(rule.Action); ok {
+				if _, exists := upstreamNames[name]; exists {
+					continue
+				}
+				return fmt.Errorf("routing.rules[%d].action 引用了不存在的扩展节点: %q", i, name)
+			}
+			return fmt.Errorf("routing.rules[%d].action 必须是 proxy/direct/reject 或 proxy:<节点名>", i)
 		}
 	}
 	return nil

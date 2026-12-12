@@ -54,6 +54,7 @@ func TestMainMenuIsFocusedOnGatewayAndSystemProxy(t *testing.T) {
 		"2  设置代理",
 		"3  查看设备参数",
 		"4  查看最近日志",
+		"5  链式出口管理",
 		"Q  退出",
 	} {
 		if !strings.Contains(got, want) {
@@ -74,5 +75,67 @@ func TestMainMenuQExits(t *testing.T) {
 	c := newTestConsole("q\n", &bytes.Buffer{})
 	if err := c.main(context.Background()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestUpstreamsTUIAddAIRulesAndRemove(t *testing.T) {
+	oldNoColor := color.NoColor
+	color.NoColor = true
+	defer func() { color.NoColor = oldNoColor }()
+
+	dir := t.TempDir()
+	cfgPath := dir + "/gateway.yaml"
+	cfg := config.Default()
+	cfg.Egress.Mode = config.EgressProxy
+	if err := config.Save(cfg, cfgPath); err != nil {
+		t.Fatal(err)
+	}
+	a := &app.App{
+		Cfg:     cfg,
+		Paths:   config.Paths{Root: dir, ConfigFile: cfgPath},
+		Gateway: gateway.New(),
+		Plat:    consoleTestPlatform{},
+	}
+
+	// Flow: open menu 5 -> 1 (add cc, https, landing.example.com, 4443, skip-verify=y, user=u, pass=p, via=proxy, test=n)
+	// -> pause -> 3 (add AI rules for cc) -> pause -> 0 (back) -> q (exit)
+	input := strings.Join([]string{
+		"5",
+		"1",
+		"cc",
+		"https",
+		"landing.example.com",
+		"4443",
+		"y",
+		"u",
+		"p",
+		"proxy",
+		"n",
+		"",
+		"3",
+		"cc",
+		"",
+		"0",
+		"q",
+		"",
+	}, "\n")
+	var out bytes.Buffer
+	c := newConsole(a, strings.NewReader(input), &out)
+	if err := c.main(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	reloaded, err := config.LoadFrom(cfgPath)
+	if err != nil {
+		t.Fatalf("reload config: %v", err)
+	}
+	if len(reloaded.Egress.Upstreams) != 1 || reloaded.Egress.Upstreams[0].Name != "cc" || !reloaded.Egress.Upstreams[0].TLS {
+		t.Fatalf("unexpected upstreams after TUI add: %+v", reloaded.Egress.Upstreams)
+	}
+	if len(reloaded.Routing.Rules) < len(defaultAIChainDomains) {
+		t.Fatalf("expected AI chain rules added, got %d", len(reloaded.Routing.Rules))
+	}
+	if reloaded.Routing.Rules[0].Action != "proxy:cc" {
+		t.Fatalf("expected first AI rule action proxy:cc, got %q", reloaded.Routing.Rules[0].Action)
 	}
 }

@@ -3,10 +3,12 @@ import Foundation
 struct GatewayStatus: Decodable {
     let accessMode: String?
     let httpProxy: LANHTTPProxyStatus?
+    let localSystemProxy: LocalSystemProxyStatus?
     let configured: Bool
     let running: Bool
     let egress: String
     let proxy: String?
+    let upstreams: [NamedUpstreamStatus]?
     let routing: [RoutingRule]?
     let dns: DNSStatus
     let quicBlock: Bool
@@ -20,12 +22,114 @@ struct GatewayStatus: Decodable {
     enum CodingKeys: String, CodingKey {
         case accessMode = "access_mode"
         case httpProxy = "http_proxy"
-        case configured, running, egress, proxy, routing, dns, gateway, ports
+        case localSystemProxy = "local_system_proxy"
+        case configured, running, egress, proxy, upstreams, routing, dns, gateway, ports
         case quicBlock = "quic_block"
         case ipv6Policy = "ipv6_policy"
         case proxyFailAction = "proxy_fail_action"
         case configFile = "config_file"
         case logFile = "log_file"
+    }
+}
+
+struct NamedUpstreamStatus: Codable, Identifiable, Equatable {
+    let name: String
+    let type: String
+    let host: String
+    let port: Int
+    let username: String?
+    let passwordSet: Bool
+    let tls: Bool
+    let skipCertVerify: Bool
+    let via: String
+
+    var id: String { name }
+    var isChained: Bool { via == "proxy" }
+    var protocolLabel: String {
+        if type == "http" && tls { return "HTTPS (TLS)" }
+        if type == "socks5" && tls { return "SOCKS5 (TLS)" }
+        return type.uppercased()
+    }
+    var actionValue: String { "proxy:\(name)" }
+
+    enum CodingKeys: String, CodingKey {
+        case name, type, host, port, username, tls, via
+        case passwordSet = "password_set"
+        case skipCertVerify = "skip_cert_verify"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        type = try c.decode(String.self, forKey: .type)
+        host = try c.decode(String.self, forKey: .host)
+        port = try c.decode(Int.self, forKey: .port)
+        username = try c.decodeIfPresent(String.self, forKey: .username)
+        passwordSet = try c.decodeIfPresent(Bool.self, forKey: .passwordSet) ?? false
+        tls = try c.decodeIfPresent(Bool.self, forKey: .tls) ?? false
+        skipCertVerify = try c.decodeIfPresent(Bool.self, forKey: .skipCertVerify) ?? false
+        via = try c.decodeIfPresent(String.self, forKey: .via) ?? "direct"
+    }
+
+    init(name: String, type: String, host: String, port: Int, username: String? = nil, passwordSet: Bool = false, tls: Bool = false, skipCertVerify: Bool = false, via: String = "direct") {
+        self.name = name
+        self.type = type
+        self.host = host
+        self.port = port
+        self.username = username
+        self.passwordSet = passwordSet
+        self.tls = tls
+        self.skipCertVerify = skipCertVerify
+        self.via = via
+    }
+
+    func toInput(password: String = "", keepPassword: Bool = true) -> NamedUpstreamInput {
+        NamedUpstreamInput(
+            name: name,
+            type: type,
+            host: host,
+            port: port,
+            username: username ?? "",
+            password: password,
+            keepPassword: keepPassword && password.isEmpty && passwordSet,
+            tls: tls,
+            skipCertVerify: skipCertVerify,
+            via: via
+        )
+    }
+}
+
+struct NamedUpstreamInput: Codable, Equatable {
+    var name: String
+    var type: String
+    var host: String
+    var port: Int
+    var username: String
+    var password: String
+    var keepPassword: Bool
+    var tls: Bool
+    var skipCertVerify: Bool
+    var via: String
+
+    enum CodingKeys: String, CodingKey {
+        case name, type, host, port, username, password, tls, via
+        case keepPassword = "keep_password"
+        case skipCertVerify = "skip_cert_verify"
+    }
+}
+
+struct UpstreamTestResult: Decodable {
+    let ok: Bool
+    let name: String
+    let via: String
+    let latencyMS: Int64?
+    let egressIdentity: EgressIdentity?
+    let error: String?
+
+    enum CodingKeys: String, CodingKey {
+        case ok, name, via, error
+        case latencyMS = "latency_ms"
+        case egressIdentity = "egress_identity"
     }
 }
 
@@ -129,6 +233,7 @@ struct RuntimeStats: Decodable {
     let hotspot: HotspotStatus?
     let usageHistory: [DailyUsage]?
     let httpProxy: LANHTTPProxyStatus?
+    let localSystemProxy: LocalSystemProxyStatus?
     let schemaVersion: Int?
     let egress: String
     let proxy: String?
@@ -148,6 +253,7 @@ struct RuntimeStats: Decodable {
         case hotspot
         case usageHistory = "usage_history"
         case httpProxy = "http_proxy"
+        case localSystemProxy = "local_system_proxy"
         case egress, proxy, relay, dns, health, fallback, components
         case schemaVersion = "schema_version"
         case uptimeSec = "uptime_sec"
@@ -386,6 +492,27 @@ struct LANHTTPProxyStatus: Decodable, Equatable {
         case enabled, port, auth, username
         case passwordSet = "password_set"
         case authBypassIPs = "auth_bypass_ips"
+    }
+}
+
+struct LocalSystemProxyStatus: Decodable, Equatable {
+    let supported: Bool
+    let enabled: Bool
+    let desired: Bool?
+    let guardEnabled: Bool?
+    let port: Int?
+    let current: String?
+    let conflict: Bool?
+    let reappliedCount: Int?
+    let lastOverwrittenBy: String?
+    let repeatedConflict: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case supported, enabled, desired, port, current, conflict
+        case guardEnabled = "guard"
+        case reappliedCount = "reapplied_count"
+        case lastOverwrittenBy = "last_overwritten_by"
+        case repeatedConflict = "repeated_conflict"
     }
 }
 

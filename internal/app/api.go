@@ -1,20 +1,24 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/tght/lan-proxy-gateway/internal/config"
 	"github.com/tght/lan-proxy-gateway/internal/dns"
 	"github.com/tght/lan-proxy-gateway/internal/hotspot"
 	"github.com/tght/lan-proxy-gateway/internal/relay"
+	"github.com/tght/lan-proxy-gateway/internal/systemproxy"
 )
 
 // StatsResponse is served by GET /api/stats and consumed by the console and
@@ -28,9 +32,10 @@ type ComponentHealth struct {
 
 type StatsResponse struct {
 	Hotspot        *hotspot.Status              `json:"hotspot,omitempty"`
-	UsageHistory   []relay.DailyUsage           `json:"usage_history"`
-	HTTPProxy      HTTPProxyStatus              `json:"http_proxy"`
-	SchemaVersion  int                          `json:"schema_version"`
+	UsageHistory     []relay.DailyUsage           `json:"usage_history"`
+	HTTPProxy        HTTPProxyStatus              `json:"http_proxy"`
+	LocalSystemProxy *LocalSystemProxyStatus      `json:"local_system_proxy,omitempty"`
+	SchemaVersion    int                          `json:"schema_version"`
 	Egress         string                       `json:"egress"`
 	Proxy          string                       `json:"proxy,omitempty"`
 	UptimeSec      int64                        `json:"uptime_sec"`
@@ -108,6 +113,8 @@ func newAPIServer(a *App, rt *daemonRuntime) *apiServer {
 	mux.HandleFunc("POST /api/reload", s.handleReload)
 	mux.HandleFunc("GET /api/devices", s.handleDevices)
 	mux.HandleFunc("GET /api/nat-diag", s.handleNATDiag)
+	mux.HandleFunc("GET /api/local-proxy", s.handleGetLocalProxy)
+	mux.HandleFunc("POST /api/local-proxy", s.handleSetLocalProxy)
 	s.http = &http.Server{
 		Addr:              net.JoinHostPort("127.0.0.1", fmt.Sprint(a.Cfg.Runtime.APIPort)),
 		Handler:           authenticateAPI(rt.apiToken, mux),
@@ -144,10 +151,12 @@ func (s *apiServer) Close() error {
 func (s *apiServer) handleStats(w http.ResponseWriter, r *http.Request) {
 	cfg := s.app.getCfg()
 	relaySrv, udpRelay, dnsSrv := s.rt.services()
+	localProxy := s.app.localSystemProxyStatus(&s.rt.localProxyGuard)
 	resp := StatsResponse{
-		UsageHistory:   s.rt.tracker.UsageHistory(),
-		HTTPProxy:      s.app.HTTPProxyStatus(),
-		SchemaVersion:  3,
+		UsageHistory:     s.rt.tracker.UsageHistory(),
+		HTTPProxy:        s.app.HTTPProxyStatus(),
+		LocalSystemProxy: &localProxy,
+		SchemaVersion:    3,
 		Egress:         cfg.Egress.Mode,
 		UptimeSec:      int64(time.Since(s.started).Seconds()),
 		Relay:          s.rt.tracker.Snapshot(),
@@ -468,4 +477,67 @@ func (s *apiServer) handleLearning(w http.ResponseWriter, r *http.Request) {
 		s.rt.learner.mu.Unlock()
 	}
 	writeJSON(w, map[string]string{"status": "ok"})
+}
+
+func (s *apiServer) handleGetLocalProxy(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, s.app.localSystemProxyStatus(&s.rt.localProxyGuard))
+}
+
+func (s *apiServer) handleSetLocalProxy(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Origin") != "" || !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+		http.Error(w, "JSON requests only", http.StatusForbidden)
+		return
+	}
+	var input LocalSystemProxyUpdate
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&input); err != nil {
+		http.Error(w, "invalid JSON", http.StatusBadRequest)
+		return
+	}
+	if input.Enabled == nil && input.Guard == nil {
+		http.Error(w, "missing enabled or guard field", http.StatusBadRequest)
+		return
+	}
+	st, err := s.rt.updateLocalSystemProxy(s.app, input)
+	if err != nil {
+		statusCode := http.StatusConflict
+		if errors.Is(err, systemproxy.ErrNotSupported) {
+			statusCode = http.StatusNotImplemented
+		}
+		http.Error(w, err.Error(), statusCode)
+		return
+	}
+	writeJSON(w, st)
+}
+
+func (c *APIClient) LocalSystemProxyStatus(ctx context.Context) (LocalSystemProxyStatus, error) {
+	var out LocalSystemProxyStatus
+	err := c.get(ctx, "/api/local-proxy", &out)
+	return out, err
+}
+
+func (c *APIClient) SetLocalSystemProxy(ctx context.Context, enabled bool) (LocalSystemProxyStatus, error) {
+	return c.UpdateLocalSystemProxy(ctx, LocalSystemProxyUpdate{Enabled: &enabled})
+}
+
+func (c *APIClient) UpdateLocalSystemProxy(ctx context.Context, update LocalSystemProxyUpdate) (LocalSystemProxyStatus, error) {
+	payload, _ := json.Marshal(update)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/api/local-proxy", bytes.NewReader(payload))
+	if err != nil {
+		return LocalSystemProxyStatus{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.do(req)
+	if err != nil {
+		return LocalSystemProxyStatus{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return LocalSystemProxyStatus{}, fmt.Errorf("%s", strings.TrimSpace(string(body)))
+	}
+	var out LocalSystemProxyStatus
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return LocalSystemProxyStatus{}, err
+	}
+	return out, nil
 }
