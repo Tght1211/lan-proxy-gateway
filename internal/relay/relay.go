@@ -59,8 +59,8 @@ type Server struct {
 	fakeLookup    atomic.Value // func(netip.Addr) (string, bool)
 	realLookup    atomic.Value // func(netip.Addr) (string, bool)
 	foreignFakeIP atomic.Value // func(netip.Addr) bool
-	missingMu  sync.Mutex
-	missingLog map[netip.Addr]time.Time
+	missingMu     sync.Mutex
+	missingLog    map[netip.Addr]time.Time
 
 	onProxyFallbackSuccess func(string)
 	onFallbackSuccess      atomic.Value // func(string)
@@ -143,6 +143,15 @@ func (s *Server) SetForeignFakeIPCheck(check func(netip.Addr) bool) {
 // One of "direct" (fallback, default), "reject" (fail-closed), "keep-proxy" (no fallback).
 func (s *Server) SetProxyFailAction(action string) {
 	s.proxyFailAction.Store(action)
+}
+
+// ProxyFailAction reports the policy currently installed in the relay.
+func (s *Server) ProxyFailAction() string {
+	action, _ := s.proxyFailAction.Load().(string)
+	if action == "" {
+		return "direct"
+	}
+	return action
 }
 
 func (s *Server) proxyFailoverAllowed() bool {

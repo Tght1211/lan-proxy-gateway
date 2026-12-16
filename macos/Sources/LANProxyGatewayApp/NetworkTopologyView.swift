@@ -6,6 +6,8 @@ private struct NetworkNode: Identifiable {
     let row: Double
     let destination: NetworkSheet?
     var inactive = false
+    var note: String? = nil
+    var captionHeight: CGFloat { column == 0 ? 34 : 54 }
 }
 private struct NetworkFlight: Identifiable {
     let id = UUID()
@@ -20,64 +22,40 @@ private struct NetworkFlight: Identifiable {
     var presentation: NetworkRequestPresentation { NetworkRequestPresentation(connection: connection) }
 }
 
-private struct NetworkTopologyIconAnchors: PreferenceKey {
-    static var defaultValue: [String: Anchor<CGRect>] = [:]
-    static func reduce(value: inout [String: Anchor<CGRect>], nextValue: () -> [String: Anchor<CGRect>]) {
-        value.merge(nextValue(), uniquingKeysWith: { _, latest in latest })
-    }
-}
-
-private struct NetworkTopologyIconPaths {
-    let center: CGPoint
-    let idle: Path
-    let active: Path
-    init(icon: String, bounds: CGRect) {
-        center = CGPoint(x: bounds.midX, y: bounds.midY)
-        let localBounds = CGRect(x: -bounds.width / 2, y: -bounds.height / 2, width: bounds.width, height: bounds.height)
-        idle = StudioIcon(icon).outline(in: localBounds)
-        active = StudioIcon(icon, active: true).outline(in: localBounds)
-    }
-}
-
-private struct NetworkTopologyNodeLabel: View, Equatable {
-    let id: String
-    let title: String
-    let detail: String
-    let icon: String
-    let inactive: Bool
-    let probeText: String?
-    let probeOK: Bool
-    let width: CGFloat
+private struct TopologyLabel: View {
+    let node: NetworkNode
+    let highlighted: Bool
+    let hovered: Bool
+    let probe: ProbePoint?
+    let alarm: Bool
+    @Environment(\.consolePalette) private var theme
 
     var body: some View {
-        VStack(spacing: 7) {
-            ZStack {
-                Circle()
-                    .fill(Theme.panelRaised.opacity(inactive ? 0.5 : 0.92))
-                    .overlay(Circle().stroke(Theme.border.opacity(inactive ? 0.4 : 0.85), lineWidth: 0.9))
-                    .frame(width: 42, height: 42)
-                StudioIcon(icon)
-                    .frame(width: 22, height: 22)
-                    .hidden()
-                    .anchorPreference(key: NetworkTopologyIconAnchors.self, value: .bounds) { [id: $0] }
-            }
-            .frame(height: 44)
-            Text(title).font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(inactive ? Theme.muted : Theme.text)
-                .lineLimit(1).minimumScaleFactor(0.85)
-            Text(detail).font(.system(size: 10)).foregroundStyle(Theme.muted).lineLimit(1)
-            if let probeText {
-                HStack(spacing: 4) {
-                    Circle().fill(probeOK ? Theme.lime : Theme.coral).frame(width: 5, height: 5)
-                    Text(probeText).font(.system(size: 9.5, weight: .medium, design: .monospaced))
+        VStack(spacing: 0) {
+            TopologySymbol(id: node.id, icon: node.icon, highlighted: highlighted,
+                           hovered: hovered, alarm: alarm)
+            VStack(spacing: 3) {
+                Text(node.title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(hovered ? theme.cyan : theme.text)
+                    .minimumScaleFactor(0.82)
+                Text(node.detail)
+                    .font(.system(size: 10.5)).monospacedDigit()
+                    .foregroundStyle(alarm ? theme.coral : theme.muted)
+                    .truncationMode(.middle)
+                if let probe {
+                    Label(probe.ok ? formatMS(probe.latencyMS) : "未响应",
+                          systemImage: probe.ok ? "waveform.path.ecg" : "exclamationmark.triangle.fill")
+                        .font(.system(size: 10, weight: .medium)).monospacedDigit()
+                        .foregroundStyle(probe.ok ? theme.lime : theme.coral)
                 }
-                .foregroundStyle(probeOK ? Theme.lime : Theme.coral)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 1.5)
-                .background((probeOK ? Theme.lime : Theme.coral).opacity(0.12))
-                .clipShape(Capsule())
             }
-        }.frame(width: width, height: 92).contentShape(Rectangle()).opacity(inactive ? 0.48 : 1)
+            .lineLimit(1)
+            .frame(height: node.captionHeight, alignment: .top)
+        }
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -89,19 +67,27 @@ struct NetworkTopologyView: View {
     @State private var feed = NetworkEventFeed()
     @State private var flights: [NetworkFlight] = []
     @State private var inactiveDevicesExpanded = false
+    @State private var hoveredNode: String?
+    @State private var deviceFilter = ""
+    @Binding var focused: Bool
+    let viewportHeight: CGFloat
     let onSelect: (NetworkSheet) -> Void
     private var network: HotspotStatus? { model.stats?.hotspot ?? model.hotspot }
-    private var topologyDevices: NetworkTopologyDevices {
-        let visible = model.visibleDevices
-        return NetworkTopologyDevices(visible, inactive: Set(visible.filter { model.isDeviceInactive($0) }.map(\.name)), expanded: inactiveDevicesExpanded)
+    private func topologyDevices(_ all: [UsageAggregate]) -> NetworkTopologyDevices {
+        let visible = all.first(where: { $0.name == deviceFilter }).map { [$0] } ?? all
+        let inactive = Set(visible.filter { model.isDeviceInactive($0) }.map(\.name))
+        return NetworkTopologyDevices(visible, inactive: inactive, expanded: inactiveDevicesExpanded)
     }
-    private var nodes: [NetworkNode] {
-        let projection = topologyDevices
+    private func nodes(for projection: NetworkTopologyDevices) -> [NetworkNode] {
         let devices = projection.devices
         let count = projection.nodeCount
         var list: [NetworkNode] = devices.enumerated().map { index, d in
             NetworkNode(id: "device:" + d.name, title: model.effectiveDeviceLabel(for: d.name).nonEmpty ?? d.name,
-                        icon: deviceIcon(label: model.effectiveDeviceLabel(for: d.name)), detail: shortBytes(d.total), column: 0, row: count > 1 ? Double(index) * 3 / Double(count - 1) : 1.5, destination: .device(d.name), inactive: model.isDeviceInactive(d))
+                        icon: deviceIcon(label: model.effectiveDeviceLabel(for: d.name)), detail: shortBytes(d.total), column: 0, row: count > 1 ? Double(index) * 3 / Double(count - 1) : 1.5, destination: .device(d.name), inactive: model.isDeviceInactive(d), note: d.name)
+        }
+        if count == 0 {
+            list.append(NetworkNode(id: "empty", title: "接入设备", icon: "plus", detail: "查看指南",
+                                    column: 0, row: 1.5, destination: .access(model.status?.accessMode == "hotspot" ? "wifi" : "gateway")))
         }
         if projection.hasInactiveGroup {
             list.append(NetworkNode(id: "inactive-devices", title: "闲置设备 · \(projection.inactiveDevices.count) 台",
@@ -116,188 +102,218 @@ struct NetworkTopologyView: View {
         list.append(NetworkNode(id: "hotspot", title: "热点网关", icon: "wifi.router", detail: hotspotAddress, column: 2, row: 0.5, destination: .gateway(hotspotAddress)))
         list.append(NetworkNode(id: "lan", title: "局域网入口", icon: "server.rack", detail: localAddress?.nonEmpty ?? "尚未发现", column: 2, row: 2.5, destination: .gateway(localAddress ?? "—")))
         list.append(NetworkNode(id: "policy", title: "设备策略", icon: "slider.horizontal.3", detail: "设备优先", column: 3, row: 1.5, destination: .policy))
-        list.append(NetworkNode(id: "rules", title: "流量规则", icon: "arrow.triangle.branch", detail: "首条命中", column: 4, row: 1.5, destination: .rules))
-        list.append(NetworkNode(id: "learning", title: "自学习", icon: "sparkles", detail: "补充域名策略", column: 4, row: 3, destination: .learning))
-        list.append(NetworkNode(id: "direct", title: "本机直连", icon: "globe", detail: "DIRECT", column: 5, row: 1.5, destination: .direct))
+        list.append(NetworkNode(id: "rules", title: "分流规则", icon: "arrow.triangle.branch", detail: "\(model.status?.routing?.count ?? 0) 条规则", column: 4, row: 1.5, destination: .rules))
+        list.append(NetworkNode(id: "learning", title: "自动学习", icon: "sparkles", detail: (model.stats?.fallback?.settings?.enabled).map { $0 ? "已开启" : "已关闭" } ?? "补充域名策略", column: 4, row: 3, destination: .learning))
+        list.append(NetworkNode(id: "direct", title: "本机直连", icon: "arrow.up.right", detail: "DIRECT", column: 5, row: 1.5, destination: .direct))
         list.append(NetworkNode(id: "reject", title: "拒绝", icon: "nosign", detail: "本机终止", column: 5, row: 3, destination: .reject))
-        list.append(NetworkNode(id: "internet", title: "互联网", icon: "globe.americas", detail: "目标服务", column: 6, row: 1.5, destination: .internet))
-        if model.status?.proxy?.isEmpty == false {
-            let proxyDetail = model.isProxyDown ? "已熔断降级" : (model.status?.proxy ?? "")
-            list.append(NetworkNode(id: "proxy", title: "代理出口", icon: "cloud", detail: proxyDetail, column: 5, row: 0, destination: .proxy))
+        list.append(NetworkNode(id: "internet", title: "互联网", icon: "globe", detail: "目标服务", column: 6, row: 1.5, destination: .internet))
+        if let proxy = model.status?.proxy?.nonEmpty {
+            let protocolName = proxy.split(separator: " ").first.map { $0.uppercased() } ?? "代理"
+            let label = proxy.split(separator: ":").last.flatMap { Int($0) }.map { "\(protocolName) · \($0)" }
+            let proxyDetail = model.isProxyDown ? model.snapshot.policy.label : (label ?? proxy)
+            list.append(NetworkNode(id: "proxy", title: "代理出口", icon: "cloud", detail: proxyDetail,
+                                    column: 5, row: 0, destination: .proxy, note: proxy))
         }
         return list
     }
-    private var links: [(String,String)] {
-        var links = [("wifi","hotspot"),("gateway","lan"),("http","lan"),("hotspot","policy"),("lan","policy"),("policy","rules"),("rules","direct"),("rules","reject"),("direct","internet"),("learning","rules")]
-        if nodes.contains(where: { $0.id == "proxy" }) { links += [("rules","proxy"),("proxy","internet")] }
-        let connections = (model.stats?.relay.active ?? []) + (model.stats?.relay.recent ?? [])
-        let projection = topologyDevices
-        var inactiveEntries = Set<String>()
-        for d in projection.devices {
-            let entries = Set(connections.filter { $0.srcIP == d.name }.map { NetworkIngress.resolve($0, hotspot: network).rawValue })
-            for entry in entries where entry != "unknown" { links.append(("device:" + d.name,entry)) }
-        }
-        if projection.hasInactiveGroup && !inactiveDevicesExpanded {
-            let addresses = Set(projection.inactiveDevices.map(\.name))
-            for connection in connections where addresses.contains(connection.srcIP) {
-                let entry = NetworkIngress.resolve(connection, hotspot: network).rawValue
-                if entry != "unknown" { inactiveEntries.insert(entry) }
-            }
-            for entry in inactiveEntries.sorted() { links.append(("inactive-devices", entry)) }
-        }
-        return links
-    }
     var body: some View {
-        let topologyNodes = nodes
-        let topologyLinks = links
-        return Panel(padding: 18, accent: Theme.cyan) {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    HStack(spacing: 8) {
-                        ZStack {
-                            Circle().fill(Theme.cyan.opacity(0.14))
-                            Image(systemName: "point.3.connected.trianglepath.dotted")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(Theme.cyan)
-                        }
-                        .frame(width: 26, height: 26)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("实时流量航路拓扑").font(.system(size: 14, weight: .semibold))
-                            Text("点击任意节点即可快速查看配置与明细").font(.system(size: 10.5)).foregroundStyle(Theme.muted)
-                        }
+        let all = model.visibleDevices
+        let devices = topologyDevices(all)
+        let items = nodes(for: devices)
+        let selected = items.first { $0.id == hoveredNode }
+        let collapsed = inactiveDevicesExpanded || !devices.hasInactiveGroup
+            ? Set<String>() : Set(devices.inactiveDevices.map(\.name))
+        let active = model.stats?.relay.active ?? []
+        let activeCount = deviceFilter.isEmpty ? active.count : active.filter { $0.srcIP == deviceFilter }.count
+        let routes = TopologyRoutes(connections: active + (model.stats?.relay.recent ?? []),
+                                    hotspot: network, visible: Set(items.map(\.id)),
+                                    collapsed: collapsed, focus: selected?.id)
+        return Panel(padding: 16) {
+            VStack(spacing: 12) {
+                HStack(spacing: 12) {
+                    Image(systemName: "point.3.connected.trianglepath.dotted")
+                        .font(.system(size: 17, weight: .medium)).foregroundStyle(Theme.cyan)
+                    Text("网络拓扑").font(.system(size: 15, weight: .semibold))
+                    Divider().frame(height: 14)
+                    if all.count > 1 {
+                        devicePicker(all)
+                    } else {
+                        Text("\(all.count) 台设备").font(.callout).foregroundStyle(Theme.muted)
                     }
+                    Text("\(activeCount) 条活动连接")
+                        .font(.callout).monospacedDigit().foregroundStyle(Theme.muted)
                     Spacer()
                     NetworkFlowPalettePicker()
+                    Button { model.selectedSection = .connections } label: {
+                        Label("流量记录", systemImage: "list.bullet")
+                    }
+                    Button { focused.toggle() } label: {
+                        Image(systemName: focused ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                    }.buttonStyle(ChromeIconStyle())
+                        .help(focused ? "恢复总览" : "放大拓扑图")
+                        .accessibilityLabel(focused ? "恢复总览" : "放大拓扑图")
                 }
                 GeometryReader { geo in
-                    let positions = Dictionary(uniqueKeysWithValues: topologyNodes.map { ($0.id, position($0, width: geo.size.width, height: geo.size.height)) })
+                    let positions = Dictionary(uniqueKeysWithValues: items.map {
+                        ($0.id, position($0, width: geo.size.width, height: geo.size.height))
+                    })
+                    let width = geo.size.width / 7
                     ZStack(alignment: .topLeading) {
-                        // Subtle architectural blueprint dot-grid
-                        Canvas { context, size in
-                            let step: CGFloat = 22
-                            let dotColor = Theme.border.opacity(Theme.palette.isDark ? 0.28 : 0.35)
-                            var y: CGFloat = 14
-                            while y < size.height {
-                                var x: CGFloat = 14
-                                while x < size.width {
-                                    context.fill(Path(ellipseIn: CGRect(x: x - 0.8, y: y - 0.8, width: 1.6, height: 1.6)), with: .color(dotColor))
-                                    x += step
-                                }
-                                y += step
+                        TopologyBackdrop(positions: positions, routes: routes, focus: selected?.id,
+                                         proxyDown: model.isProxyDown)
+                        stageHeaders(width: width)
+                        ForEach(items) { node in
+                            if let center = positions[node.id] {
+                                nodeButton(node, width: width, routes: routes, selected: selected)
+                                    .position(x: center.x, y: center.y + node.captionHeight / 2)
                             }
-                            for (source, destination) in topologyLinks {
-                                guard let sourcePosition = positions[source], let destinationPosition = positions[destination] else { continue }
-                                let start = CGPoint(x: sourcePosition.x + (source == "learning" ? 0 : 24), y: sourcePosition.y + (source == "learning" ? -24 : 0))
-                                let end = CGPoint(x: destinationPosition.x - (source == "learning" ? 0 : 24), y: destinationPosition.y + (source == "learning" ? 42 : 0))
-                                context.stroke(curve(start, end), with: .color(Theme.border.opacity(0.8)), style: StrokeStyle(lineWidth: 1.4, dash: source == "learning" ? [4, 5] : []))
-                            }
-                        }.allowsHitTesting(false)
-                        ForEach(Array(["设备","接入方式","Mac 网络入口","设备策略","流量规则","网络出口","目标服务"].enumerated()), id: \.offset) { column, title in
-                            Text(title)
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(Theme.muted)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(Theme.panelRaised.opacity(0.75))
-                                .clipShape(Capsule())
-                                .position(x: geo.size.width * (Double(column) + 0.5) / 7, y: 12)
                         }
-                        ForEach(topologyNodes) { node in
-                            let probe = recentProbe(for: node.id)
-                            Button {
-                                if node.id == "inactive-devices" { inactiveDevicesExpanded.toggle() }
-                                else if let destination = node.destination { onSelect(destination) }
-                            } label: {
-                                NetworkTopologyNodeLabel(id: node.id, title: node.title, detail: node.detail,
-                                                         icon: node.icon, inactive: node.inactive,
-                                                         probeText: probe.map { $0.ok ? formatMS($0.latencyMS) : "未响应" },
-                                                         probeOK: probe?.ok ?? false, width: geo.size.width / 7 - 8)
-                                    .equatable()
-                            }.buttonStyle(.plain).help(node.title + " · " + node.detail)
-                                .position(x: positions[node.id]!.x, y: positions[node.id]!.y + 25)
+                        if !flights.isEmpty {
+                            animatedLayer(positions: positions, labelWidth: width - 6, focus: selected?.id)
+                                .allowsHitTesting(false)
                         }
                     }
-                    .overlayPreferenceValue(NetworkTopologyIconAnchors.self) { anchors in
-                        GeometryReader { overlay in
-                            let iconBounds = anchors.mapValues { overlay[$0] }
-                            animatedLayer(nodes: topologyNodes, positions: positions, iconBounds: iconBounds,
-                                          labelWidth: geo.size.width / 7 - 8)
-                        }.allowsHitTesting(false)
-                    }
-                }.frame(height: NetworkTopologyLayout.minimumHeight(deviceCount: topologyDevices.nodeCount))
-                .padding(.vertical, 6)
-                .background(Theme.canvas.opacity(Theme.palette.isDark ? 0.55 : 0.45))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.border.opacity(0.6), lineWidth: 0.8))
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                HStack {
-                    Text(topologyDevices.nodeCount == 0 ? "等待设备接入" : "真实连接采样 · 点击图标配置").font(.caption2).foregroundStyle(Theme.muted)
-                    Spacer()
-                    HStack(spacing: 10) {
-                        legend(palette == .status ? "正常" : "同域名同色", color: palette.hues[0].color)
-                        legend("> 500 ms", color: .yellow)
-                        legend("错误", color: .red)
-                    }.help(palette.detail)
                 }
+                .frame(height: max(NetworkTopologyLayout.minimumHeight(deviceCount: devices.nodeCount),
+                                   focused ? viewportHeight - 158 : 0))
+                .background(Theme.canvas.opacity(Theme.palette.isDark ? 0.78 : 0.65))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.border.opacity(0.7)))
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                footer(selected, routes: routes)
             }
-        }.onChange(of: model.stats?.uptimeSec) { _ in sample() }.onAppear { sample() }
-            .onChange(of: topologyDevices.hasInactiveGroup) { hasGroup in
-                if !hasGroup { inactiveDevicesExpanded = false }
-            }
-            .onChange(of: isActive) { active in
-                if active { sample() }
-                else { flights = []; feed.reset() }
-            }
-            .onDisappear { flights=[];feed.reset() }
+        }
+        .onChange(of: model.stats?.uptimeSec) { _ in sample() }
+        .onAppear { sample() }
+        .onChange(of: all.map(\.name)) { addresses in
+            if !deviceFilter.isEmpty && !addresses.contains(deviceFilter) { deviceFilter = "" }
+        }
+        .onChange(of: items.map(\.id)) { ids in
+            if let hoveredNode, !ids.contains(hoveredNode) { self.hoveredNode = nil }
+        }
+        .onChange(of: devices.hasInactiveGroup) { hasGroup in
+            if !hasGroup { inactiveDevicesExpanded = false }
+        }
+        .onChange(of: isActive) { active in
+            if active { sample() } else { reset() }
+        }
+        .onDisappear { reset() }
     }
-    private func animatedLayer(nodes: [NetworkNode], positions: [String: CGPoint],
-                               iconBounds: [String: CGRect], labelWidth: CGFloat) -> some View {
-        let iconPaths = Dictionary(uniqueKeysWithValues: nodes.compactMap { node in
-            iconBounds[node.id].map { (node.id, NetworkTopologyIconPaths(icon: node.icon, bounds: $0)) }
-        })
-        return TimelineView(.animation(minimumInterval: reducedMotion ? 0.5 : 1.0 / 20,
-                                       paused: !isActive || flights.isEmpty)) { timeline in
-            Canvas { context, _ in
-                let live = flights.filter { timeline.date.timeIntervalSince($0.start) >= 0 && timeline.date.timeIntervalSince($0.start) < $0.duration }
-                for flight in live where !reducedMotion {
-                    let flightColor = palette.hue(for: flight.presentation).color
-                    let phase = timeline.date.timeIntervalSince(flight.start) / flight.duration
-                    let segment = min(flight.path.count - 2, Int(phase * Double(flight.path.count - 1)))
-                    guard segment >= 0, let source = positions[flight.path[segment]], let destination = positions[flight.path[segment + 1]] else { continue }
-                    let local = phase * Double(flight.path.count - 1) - Double(segment)
-                    for trailIndex in (0...4).reversed() {
-                        let point = pointOnCurve(source, destination, t: max(0, local - Double(trailIndex) * 0.025))
-                        let radius = trailIndex == 0 ? 3.0 : 2.0
-                        context.fill(Path(ellipseIn: CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2)),
-                                     with: .color(flightColor.opacity(1 - Double(trailIndex) * 0.18)))
-                    }
+
+    private func devicePicker(_ devices: [UsageAggregate]) -> some View {
+        let name = model.effectiveDeviceLabel(for: deviceFilter).nonEmpty ?? deviceFilter
+        let shortName = name.count > 14 ? String(name.prefix(12)) + "…" : name
+        return Menu {
+            Picker("追踪设备", selection: $deviceFilter) {
+                Text("全部设备").tag("")
+                ForEach(devices.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }) { device in
+                    let label = model.effectiveDeviceLabel(for: device.name)
+                    Text(label.isEmpty ? device.name : "\(label) · \(device.name)").tag(device.name)
                 }
-                for node in nodes {
-                    let burst = live.last { flight in
-                        guard !reducedMotion else { return false }
-                        let phase = timeline.date.timeIntervalSince(flight.start) / flight.duration
-                        let lastIndex = flight.path.count - 1
-                        let index = phase >= 0.85 ? lastIndex : min(lastIndex, max(0, Int(phase * Double(lastIndex))))
-                        return flight.path[index] == node.id
-                    }
-                    let arrival = destinationFlight(for: node.id, at: timeline.date)
-                    let tint = node.inactive ? Theme.muted : (burst ?? arrival).map { palette.hue(for: $0.presentation).color }
-                        ?? (node.id == "reject" ? Theme.coral : node.id == "learning" || node.id == "proxy" ? Theme.cyan : Theme.text)
-                    if let paths = iconPaths[node.id] {
-                        var iconContext = context
-                        iconContext.translateBy(x: paths.center.x, y: paths.center.y)
-                        let scale = burst == nil || reducedMotion ? 1.0 : 1.06
-                        iconContext.scaleBy(x: scale, y: scale)
-                        iconContext.opacity = node.inactive ? 0.45 : 1
-                        iconContext.stroke(burst == nil ? paths.idle : paths.active, with: .color(tint),
-                                           style: StrokeStyle(lineWidth: 1.55, lineCap: .round, lineJoin: .round))
-                    }
-                    if let arrival, let position = positions[node.id] {
+            }.pickerStyle(.inline).labelsHidden()
+        } label: {
+            Text(deviceFilter.isEmpty ? "全部设备 (\(devices.count))" : shortName)
+                .font(.callout).lineLimit(1).truncationMode(.middle)
+        }
+        .menuStyle(.borderlessButton).fixedSize()
+        .accessibilityLabel("追踪设备")
+        .help("只查看指定设备的路径，保持分流策略不变")
+    }
+
+    private func stageHeaders(width: CGFloat) -> some View {
+        HStack(spacing: 0) {
+            ForEach(Array(["终端", "网络接入", "分流决策", "出口与目标"].enumerated()), id: \.offset) { index, name in
+                HStack(spacing: 7) {
+                    Rectangle().fill(Theme.border).frame(height: 1)
+                    Text("0\(index + 1)").font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(Theme.cyan)
+                    Text(name).font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.muted).fixedSize()
+                    Rectangle().fill(Theme.border).frame(height: 1)
+                }.padding(.horizontal, 12).frame(width: width * (index == 0 ? 1 : 2), height: 36)
+            }
+        }.accessibilityHidden(true)
+    }
+
+    private func nodeButton(_ node: NetworkNode, width: CGFloat, routes: TopologyRoutes, selected: NetworkNode?) -> some View {
+        let hover = selected?.id == node.id
+        let highlighted = routes.focused.nodes.contains(node.id)
+        let alarm = node.id == "proxy" && model.isProxyDown
+        let dim = selected != nil && !hover && !highlighted
+        return Button {
+            if node.id == "inactive-devices" { inactiveDevicesExpanded.toggle() }
+            else if let destination = node.destination { onSelect(destination) }
+        } label: {
+            TopologyLabel(node: node, highlighted: highlighted, hovered: hover,
+                          probe: recentProbe(for: node.id), alarm: alarm)
+                .frame(width: min(108, width - 8))
+                .opacity(dim && !alarm ? 0.48 : node.inactive && !hover ? 0.7 : 1)
+        }
+        .buttonStyle(.plain)
+        .animation(reducedMotion ? nil : .easeOut(duration: 0.14), value: dim)
+        .help(node.title + " · " + (node.note ?? node.detail))
+        .onHover { inside in
+            if inside { hoveredNode = node.id }
+            else if hoveredNode == node.id { hoveredNode = nil }
+        }
+    }
+
+    private func footer(_ node: NetworkNode?, routes: TopologyRoutes) -> some View {
+        HStack(spacing: 8) {
+            if let node {
+                Image(systemName: "scope").foregroundStyle(Theme.cyan)
+                Text(node.title).fontWeight(.semibold)
+                Text(node.id == "learning" || node.id == "empty" ? node.detail :
+                     routes.focused.count == 0 ? "当前样本无路径" : "关联 \(routes.focused.count) 条连接")
+                    .foregroundStyle(Theme.muted)
+            } else {
+                Image(systemName: "cursorarrow.rays").foregroundStyle(Theme.muted)
+                Text("悬停追踪路径，点按查看详情").foregroundStyle(Theme.muted)
+            }
+            Spacer(minLength: 4)
+            HStack(spacing: 12) {
+                Path { p in p.move(to: .init(x: 0, y: 4)); p.addLine(to: .init(x: 18, y: 4)) }
+                    .stroke(Theme.cyan, lineWidth: 2).frame(width: 18, height: 8)
+                Text("活动及最近连接").padding(.leading, -7)
+                Path { p in p.move(to: .init(x: 0, y: 4)); p.addLine(to: .init(x: 18, y: 4)) }
+                    .stroke(Theme.muted, style: StrokeStyle(lineWidth: 1, dash: [3, 3])).frame(width: 18, height: 8)
+                Text("配置路径").padding(.leading, -7)
+                Divider().frame(height: 12)
+                legend(palette == .status ? "正常" : "同域名同色", color: palette.hues[0].color)
+                legend("> 500 ms", color: Theme.yellow)
+                legend("错误", color: Theme.coral)
+            }.foregroundStyle(Theme.muted).help(palette.detail).fixedSize()
+        }.font(.system(size: 11)).lineLimit(1).frame(height: 18)
+    }
+
+    private func animatedLayer(positions: [String: CGPoint], labelWidth: CGFloat, focus: String?) -> some View {
+        let visible = flights.filter { flight in
+            (focus.map(flight.path.contains) ?? true) && flight.path.allSatisfy { positions[$0] != nil }
+        }
+        return TimelineView(.animation(minimumInterval: reducedMotion ? 0.5 : 1.0 / 24,
+                                       paused: !isActive || visible.isEmpty)) { timeline in
+            Canvas { context, _ in
+                let live = visible.filter {
+                    let elapsed = timeline.date.timeIntervalSince($0.start)
+                    return elapsed >= 0 && elapsed < $0.duration
+                }
+                for flight in live where !reducedMotion {
+                    let phase = timeline.date.timeIntervalSince(flight.start) / flight.duration
+                    let progress = phase * Double(flight.path.count - 1)
+                    let segment = min(flight.path.count - 2, Int(progress))
+                    let link = TopologyLink(flight.path[segment], flight.path[segment + 1])
+                    guard let wire = TopologyWire(link, positions: positions) else { continue }
+                    drawPulse(wire: wire, progress: progress - Double(segment),
+                              color: palette.hue(for: flight.presentation).color, context: &context)
+                }
+                for id in ["internet", "reject"] {
+                    if let arrival = destinationFlight(for: id, at: timeline.date, in: visible), let position = positions[id] {
                         let elapsed = timeline.date.timeIntervalSince(arrival.start)
                         let begins = reducedMotion ? 0 : arrival.duration * 0.85
                         let motion = NetworkFloatingTextMotion.frame(at: (elapsed - begins) / (arrival.lifetime - begins), reducedMotion: reducedMotion)
                         var textContext = context
                         textContext.opacity = motion.opacity
-                        let center = CGPoint(x: position.x, y: position.y - 38 - motion.lift)
+                        let center = id == "reject"
+                            ? CGPoint(x: positions["internet"]?.x ?? position.x, y: position.y - motion.lift * 0.5)
+                            : CGPoint(x: position.x, y: position.y - 40 - motion.lift)
                         drawFloatingText(id: arrival.id.uuidString + ":host", at: CGPoint(x: center.x, y: center.y - 8), context: &textContext)
                         drawFloatingText(id: arrival.id.uuidString + ":result", at: CGPoint(x: center.x, y: center.y + 8), context: &textContext)
                     }
@@ -318,7 +334,7 @@ struct NetworkTopologyView: View {
                     }
                 }
             } symbols: {
-                ForEach(flights) { flight in
+                ForEach(visible) { flight in
                     floatingTextSymbol(flight.connection.dstHost, color: Theme.muted, width: labelWidth)
                         .tag(flight.id.uuidString + ":host")
                     floatingTextSymbol(flight.presentation.label, color: palette.hue(for: flight.presentation).color, width: labelWidth)
@@ -332,7 +348,7 @@ struct NetworkTopologyView: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("最近采样连接")
-        .accessibilityValue(flights.last.map { $0.connection.dstHost + "，" + $0.presentation.label } ?? "暂无新连接")
+        .accessibilityValue(visible.last.map { $0.connection.dstHost + "，" + $0.presentation.label } ?? "暂无新连接")
     }
     private func floatingTextSymbol(_ value: String, color: Color, width: CGFloat) -> some View {
         Text(value).font(.system(size: 10, weight: .medium)).foregroundStyle(color)
@@ -343,21 +359,21 @@ struct NetworkTopologyView: View {
         context.draw(symbol, at: center)
     }
     private func recentProbe(for exit: String) -> ProbePoint? {
-        guard exit == "proxy" || exit == "direct", let health = model.stats?.health(for: exit) else { return nil }
-        let now = Date()
-        return health.history.last { (0..<30).contains(now.timeIntervalSince($0.at)) }
+        guard exit == "proxy" || exit == "direct" else { return nil }
+        if exit == "proxy" && model.isProxyDown { return nil }
+        return model.stats?.recentProbe(for: exit)
     }
     private func position(_ n: NetworkNode, width: Double, height: Double) -> CGPoint {
         CGPoint(x: width * (Double(n.column) + 0.5) / 7,
                 y: NetworkTopologyLayout.verticalPosition(row: n.row, height: height))
     }
     private func legend(_ title: String, color: Color) -> some View {
-        HStack(spacing: 4) { Circle().fill(color).frame(width: 4, height: 4); Text(title) }
-            .font(.system(size: 9)).foregroundStyle(Theme.muted)
+        HStack(spacing: 4) { Circle().fill(color).frame(width: 6, height: 6); Text(title) }
+            .font(.system(size: 10.5)).foregroundStyle(Theme.muted)
     }
-    private func destinationFlight(for node: String, at date: Date) -> NetworkFlight? {
+    private func destinationFlight(for node: String, at date: Date, in visible: [NetworkFlight]) -> NetworkFlight? {
         guard node == "internet" || node == "reject" else { return nil }
-        return flights.last {
+        return visible.last {
             let elapsed = date.timeIntervalSince($0.start)
             return $0.path.last == node && elapsed >= (reducedMotion ? 0 : $0.duration * 0.85) && elapsed < $0.lifetime
         }
@@ -376,21 +392,42 @@ struct NetworkTopologyView: View {
         if c.viaProxy { return "规则代理" }
         return "直连访问"
     }
-    private func curve(_ a:CGPoint,_ b:CGPoint)->Path { var p=Path();p.move(to:a);p.addCurve(to:b,control1:CGPoint(x:(a.x+b.x)/2,y:a.y),control2:CGPoint(x:(a.x+b.x)/2,y:b.y));return p }
-    private func pointOnCurve(_ a:CGPoint,_ b:CGPoint,t:Double)->CGPoint { let u=1-t,m=(a.x+b.x)/2;return CGPoint(x:u*u*u*a.x+3*u*u*t*m+3*u*t*t*m+t*t*t*b.x,y:u*u*u*a.y+3*u*u*t*a.y+3*u*t*t*b.y+t*t*t*b.y) }
+    private func drawPulse(wire: TopologyWire, progress: Double, color: Color, context: inout GraphicsContext) {
+        for index in (0...8).reversed() {
+            let t = progress - Double(index) * 0.026
+            guard t >= 0 else { continue }
+            let point = wire.point(t)
+            let strength = 1 - Double(index) / 9
+            let r = 2.8 * strength
+            if index == 0 {
+                context.fill(Path(ellipseIn: CGRect(x: point.x - 6, y: point.y - 6, width: 12, height: 12)),
+                             with: .color(color.opacity(0.24)))
+            }
+            context.fill(Path(ellipseIn: CGRect(x: point.x - r, y: point.y - r, width: 2*r, height: 2*r)),
+                         with: .color(color.opacity(strength)))
+        }
+    }
+
+    private func reset() {
+        flights = []
+        feed.reset()
+        hoveredNode = nil
+    }
+
     private func sample() {
         guard isActive else { return }
-        guard let stats=model.stats else { flights=[];feed.reset();return }
-        let fresh=feed.ingest(stats.relay.active+stats.relay.recent,uptime:stats.uptimeSec)
-        flights.removeAll { Date().timeIntervalSince($0.start)>$0.lifetime }
-        let known=Set(nodes.map(\.id))
-        for (index,c) in fresh.suffix(8).enumerated() {
-            let entry=NetworkIngress.resolve(c,hotspot:network)
-            let rejected = c.outcome == .rejected
-            let route=["device:"+c.srcIP,entry.rawValue,entry == .wifi ? "hotspot":"lan","policy","rules",rejected ? "reject":c.viaProxy ? "proxy":"direct"]+(rejected ? []:["internet"])
-            guard route.allSatisfy(known.contains) else { continue }
-            flights.append(NetworkFlight(connection:c,path:route,start:Date().addingTimeInterval(Double(index)*0.15)))
+        guard let stats = model.stats else { reset(); return }
+        let fresh = feed.ingest(stats.relay.active + stats.relay.recent, uptime: stats.uptimeSec)
+        let now = Date()
+        flights.removeAll { now.timeIntervalSince($0.start) > $0.lifetime }
+        guard !fresh.isEmpty else { return }
+        let known = Set(nodes(for: topologyDevices(model.visibleDevices)).map(\.id))
+        for (index, connection) in fresh.suffix(8).enumerated() {
+            guard let path = TopologyRoutes.path(for: connection, hotspot: network),
+                  path.allSatisfy(known.contains) else { continue }
+            flights.append(NetworkFlight(connection: connection, path: path,
+                                         start: now.addingTimeInterval(Double(index) * 0.15)))
         }
-        flights=Array(flights.suffix(16))
+        flights = Array(flights.suffix(16))
     }
 }

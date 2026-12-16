@@ -22,6 +22,18 @@ func (c *consoleUI) screenUpstreams(ctx context.Context) {
 		c.clearScreen()
 		c.banner("链式出口管理")
 		upstreams := c.app.UpstreamStatuses()
+		groups := c.app.UpstreamGroupStatuses()
+		if len(groups) > 0 {
+			titleC.Fprintln(c.out, "  [链式出口组]")
+			for i, g := range groups {
+				state := fmt.Sprintf("启用 · 当前=%s", g.Active)
+				if !g.Enabled {
+					state = "已关闭 · 主动降级走主代理"
+				}
+				fmt.Fprintf(c.out, "  G%d. %-10s [%s]  成员: %s\n", i+1, g.Name, state, strings.Join(g.Members, ", "))
+			}
+			fmt.Fprintln(c.out)
+		}
 		if len(upstreams) == 0 {
 			dimC.Fprintln(c.out, "  暂无已配置的链式/扩展出口。")
 			dimC.Fprintln(c.out, "  用途：常规视频走主代理，AI 等域名再跳一层走干净落地出口（失效自动降级主代理）。")
@@ -47,8 +59,10 @@ func (c *consoleUI) screenUpstreams(ctx context.Context) {
 		fmt.Fprintln(c.out)
 		fmt.Fprintln(c.out, "  1  新增 / 更新链式出口")
 		fmt.Fprintln(c.out, "  2  测试出口连通性与落地 IP")
-		fmt.Fprintln(c.out, "  3  一键添加常用 AI 域名走指定链式出口")
+		fmt.Fprintln(c.out, "  3  一键添加常用 AI 域名走指定链式出口/组")
 		fmt.Fprintln(c.out, "  4  删除链式出口")
+		fmt.Fprintln(c.out, "  5  管理链式出口组（新建 / 切换生效节点 / 开关降级）")
+		fmt.Fprintln(c.out, "  6  切换 / 拷贝节点规则到其他出口")
 		fmt.Fprintln(c.out, "  0  返回")
 		titleC.Fprint(c.out, "\n选择：> ")
 
@@ -64,6 +78,12 @@ func (c *consoleUI) screenUpstreams(ctx context.Context) {
 			c.pause()
 		case "4":
 			c.removeUpstreamInteractive()
+			c.pause()
+		case "5":
+			c.manageGroupsInteractive()
+			c.pause()
+		case "6":
+			c.migrateRulesInteractive()
 			c.pause()
 		case "", "0", "q":
 			return
@@ -200,7 +220,11 @@ func (c *consoleUI) printUpstreamTest(ctx context.Context, name string) {
 		badC.Fprintf(c.out, "  ✗ 测试失败: %s\n", res.Error)
 		return
 	}
-	okC.Fprintf(c.out, "  ✓ 连通正常（via=%s，延迟 %d ms）\n", res.Via, res.LatencyMS)
+	if res.Via == config.UpstreamViaProxy && res.ViaEndpoint != "" {
+		okC.Fprintf(c.out, "  ✓ 链式连通正常（经前置主代理 %s，延迟 %d ms）\n", res.ViaEndpoint, res.LatencyMS)
+	} else {
+		okC.Fprintf(c.out, "  ✓ 连通正常（via=%s，延迟 %d ms）\n", res.Via, res.LatencyMS)
+	}
 	if res.EgressIdentity != nil {
 		fmt.Fprintf(c.out, "    落地出口 IP: %s (%s %s · %s)\n",
 			res.EgressIdentity.IP, res.EgressIdentity.CountryCode, res.EgressIdentity.City, res.EgressIdentity.ISP)
@@ -209,12 +233,18 @@ func (c *consoleUI) printUpstreamTest(ctx context.Context, name string) {
 
 func (c *consoleUI) addAIChainRulesInteractive() {
 	upstreams := c.app.UpstreamStatuses()
-	if len(upstreams) == 0 {
+	groups := c.app.UpstreamGroupStatuses()
+	if len(upstreams) == 0 && len(groups) == 0 {
 		warnC.Fprintln(c.out, "  还没有链式出口，请先选择 1 新增。")
 		return
 	}
-	def := upstreams[0].Name
-	name := strings.ToLower(strings.TrimSpace(c.ask("  指定 AI 流量使用的链式出口代号", def)))
+	def := ""
+	if len(groups) > 0 {
+		def = groups[0].Name
+	} else {
+		def = upstreams[0].Name
+	}
+	name := strings.ToLower(strings.TrimSpace(c.ask("  指定 AI 流量使用的链式出口或组代号", def)))
 	found := false
 	for _, u := range upstreams {
 		if u.Name == name {
@@ -222,8 +252,14 @@ func (c *consoleUI) addAIChainRulesInteractive() {
 			break
 		}
 	}
+	for _, g := range groups {
+		if g.Name == name {
+			found = true
+			break
+		}
+	}
 	if !found {
-		badC.Fprintf(c.out, "  未找到出口 %q\n", name)
+		badC.Fprintf(c.out, "  未找到出口或分组 %q\n", name)
 		return
 	}
 
@@ -283,4 +319,109 @@ func (c *consoleUI) removeUpstreamInteractive() {
 		return
 	}
 	okC.Fprintf(c.out, "  ✓ 已删除链式出口 %s\n", name)
+}
+
+func (c *consoleUI) manageGroupsInteractive() {
+	upstreams := c.app.UpstreamStatuses()
+	groups := c.app.UpstreamGroupStatuses()
+	fmt.Fprintln(c.out, "  a  新建 / 编辑节点组")
+	fmt.Fprintln(c.out, "  s  切换组内当前生效节点")
+	fmt.Fprintln(c.out, "  t  开启 / 关闭节点组（关闭后主动降级走主代理）")
+	fmt.Fprintln(c.out, "  d  删除节点组")
+	op := strings.ToLower(strings.TrimSpace(c.ask("  选择操作", "a")))
+	switch op {
+	case "a":
+		if len(upstreams) == 0 {
+			warnC.Fprintln(c.out, "  请先至少添加一个链式节点。")
+			return
+		}
+		name := strings.ToLower(strings.TrimSpace(c.ask("  节点组代号（如 ai）", "ai")))
+		allNames := make([]string, 0, len(upstreams))
+		for _, u := range upstreams {
+			allNames = append(allNames, u.Name)
+		}
+		rawMembers := c.ask("  成员节点（逗号分隔）", strings.Join(allNames, ","))
+		var members []string
+		for _, p := range strings.Split(rawMembers, ",") {
+			if m := strings.ToLower(strings.TrimSpace(p)); m != "" {
+				members = append(members, m)
+			}
+		}
+		defActive := ""
+		if len(members) > 0 {
+			defActive = members[0]
+		}
+		active := strings.ToLower(strings.TrimSpace(c.ask("  当前生效节点", defActive)))
+		enabled := c.yesNo("  立即启用该组?", true)
+		if err := c.app.UpsertUpstreamGroup(app.UpstreamGroupInput{
+			Name: name, Enabled: enabled, Active: active, Members: members,
+		}); err != nil {
+			badC.Fprintf(c.out, "  保存失败: %v\n", err)
+			return
+		}
+		okC.Fprintf(c.out, "  ✓ 已保存节点组 %s（启用=%v，当前=%s）\n", name, enabled, active)
+	case "s":
+		if len(groups) == 0 {
+			warnC.Fprintln(c.out, "  还没有节点组。")
+			return
+		}
+		gName := strings.ToLower(strings.TrimSpace(c.ask("  节点组名", groups[0].Name)))
+		mName := strings.ToLower(strings.TrimSpace(c.ask("  切换到的成员节点", "")))
+		if err := c.app.SelectUpstreamGroupActive(gName, mName); err != nil {
+			badC.Fprintf(c.out, "  切换失败: %v\n", err)
+			return
+		}
+		okC.Fprintf(c.out, "  ✓ 节点组 %s 已切换到 %s\n", gName, mName)
+	case "t":
+		if len(groups) == 0 {
+			warnC.Fprintln(c.out, "  还没有节点组。")
+			return
+		}
+		gName := strings.ToLower(strings.TrimSpace(c.ask("  节点组名", groups[0].Name)))
+		nextEnabled := c.yesNo("  启用该组（选 n 则关闭并主动降级走主代理）?", true)
+		if err := c.app.SetUpstreamGroupEnabled(gName, nextEnabled); err != nil {
+			badC.Fprintf(c.out, "  设置失败: %v\n", err)
+			return
+		}
+		if nextEnabled {
+			okC.Fprintf(c.out, "  ✓ 已启用节点组 %s\n", gName)
+		} else {
+			okC.Fprintf(c.out, "  ✓ 已关闭节点组 %s，关联规则将主动降级走主代理\n", gName)
+		}
+	case "d":
+		if len(groups) == 0 {
+			warnC.Fprintln(c.out, "  还没有节点组。")
+			return
+		}
+		gName := strings.ToLower(strings.TrimSpace(c.ask("  要删除的节点组名", groups[0].Name)))
+		if err := c.app.RemoveUpstreamGroup(gName); err != nil {
+			badC.Fprintf(c.out, "  删除失败: %v\n", err)
+			return
+		}
+		okC.Fprintf(c.out, "  ✓ 已删除节点组 %s\n", gName)
+	}
+}
+
+func (c *consoleUI) migrateRulesInteractive() {
+	mode := strings.ToLower(strings.TrimSpace(c.ask("  模式 (switch=原位切换出口 / copy=拷贝一份规则)", "switch")))
+	from := strings.ToLower(strings.TrimSpace(c.ask("  来源出口动作（如 proxy:cc）", "")))
+	to := strings.ToLower(strings.TrimSpace(c.ask("  目标出口动作（如 proxy:us / proxy:ai / proxy）", "")))
+	if from == "" || to == "" {
+		return
+	}
+	if mode == "copy" {
+		res, err := c.app.CopyRoutingAction(from, to, "")
+		if err != nil {
+			badC.Fprintf(c.out, "  拷贝失败: %v\n", err)
+			return
+		}
+		okC.Fprintf(c.out, "  ✓ 已拷贝 %d 条规则到 %s（跳过已存在 %d 条）\n", res.Affected, res.To, res.Skipped)
+		return
+	}
+	res, err := c.app.SwitchRoutingAction(from, to)
+	if err != nil {
+		badC.Fprintf(c.out, "  切换失败: %v\n", err)
+		return
+	}
+	okC.Fprintf(c.out, "  ✓ 已将 %d 条规则从 %s 切换到 %s\n", res.Affected, res.From, res.To)
 }

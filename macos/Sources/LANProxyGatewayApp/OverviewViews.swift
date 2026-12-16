@@ -227,15 +227,18 @@ struct FallbackLearningPopover: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
-                if !embedded { Text("自动学习").font(.title2.bold()) }
+                Text(embedded ? "学习记录" : "自动学习").font(embedded ? .headline : .title2.bold())
                 Spacer()
                 Button("管理规则", action: onEditRules)
                 if !embedded { Button("完成") { dismiss() } }
             }
             if !embedded { Button("学习方案与设置") { showSettings = true } }
             Text("未匹配规则的网站先直连；直连失败且代理收到响应后，按你设定的次数和保存方式学习。已有明确规则优先。").font(.caption).foregroundStyle(Theme.muted)
-            if model.stats?.fallback?.strategy != "direct-first" || model.stats?.fallback?.settings == nil {
-                Text("当前核心尚未支持新版自动学习，请更新并重启核心后管理学习记录。")
+            if model.stats == nil {
+                Text(model.isRunning ? "暂时无法读取学习记录，请稍后刷新。" : "启动核心后可查看学习状态和记录。")
+                    .font(.callout).foregroundStyle(Theme.muted)
+            } else if model.stats?.fallback?.strategy != "direct-first" || model.stats?.fallback?.settings == nil {
+                Text("当前核心未提供自动学习参数，请检查版本和分流策略。")
                     .font(.caption).foregroundStyle(Theme.yellow)
             }
             StudioTabs(title: "学习记录状态", selection: $tab, items: LearningRecordState.allCases.map {
@@ -266,14 +269,12 @@ struct FallbackLearningPopover: View {
                         Text("来源设备").tag("src-ip")
                     }
                 }
-                if !service.isEmpty || !route.isEmpty || !scope.isEmpty {
-                    Button("重置筛选") { service = ""; route = ""; scope = "" }
+                if !service.isEmpty || !route.isEmpty || !scope.isEmpty || !search.isEmpty {
+                    Button("重置筛选") { service = ""; route = ""; scope = ""; search = "" }
                 }
             }.pickerStyle(.menu).font(.caption)
             HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").foregroundStyle(Theme.muted)
-                TextField("搜索域名、服务或规则分组", text: $search).textFieldStyle(.plain)
-                if !search.isEmpty { Button("清除") { search = "" } }
+                ConsoleSearch(placeholder: "搜索域名、服务或规则分组", text: $search)
                 Text("\(page.matched) / \(page.total) 条").font(.caption).foregroundStyle(Theme.muted).fixedSize()
                 if model.stats?.fallback?.strategy == "direct-first" && !page.entries.isEmpty {
                     Divider().frame(height: 16)
@@ -300,11 +301,11 @@ struct FallbackLearningPopover: View {
                         .disabled(hosts.isEmpty || model.isBusy)
                     }
                 }
-            }.padding(10).background(Theme.panelRaised).cornerRadius(8)
+            }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     if page.entries.isEmpty {
-                        Text(page.total == 0 ? "暂无\(state.title)记录" : "没有匹配的记录，请调整搜索或筛选").foregroundStyle(Theme.muted).padding(.vertical, 16)
+                        EmptyTelemetry(icon: "sparkles", text: page.total == 0 ? "暂无\(state.title)记录" : "没有匹配的记录，请调整搜索或筛选")
                     }
                     ForEach(page.sections) { section in
                         if !section.service.isEmpty {
@@ -351,12 +352,14 @@ struct FallbackLearningPopover: View {
                 }
             }.id("\(tab)|\(search)|\(service)|\(route)|\(scope)|\(page.number)")
                 .disabled(model.stats?.fallback?.strategy != "direct-first")
-            HStack {
-                Text("\(page.firstRecord)–\(page.lastRecord) / \(page.matched) 条").font(.caption).foregroundStyle(Theme.muted)
-                Spacer()
-                Button("上一页") { showPage(page.number - 1) }.disabled(page.number == 0)
-                Text("\(page.number + 1) / \(page.pageCount)").font(.caption.monospaced()).fixedSize()
-                Button("下一页") { showPage(page.number + 1) }.disabled(page.number + 1 >= page.pageCount)
+            if page.pageCount > 1 {
+                HStack {
+                    Text("\(page.firstRecord)–\(page.lastRecord) / \(page.matched) 条").font(.caption).foregroundStyle(Theme.muted)
+                    Spacer()
+                    Button("上一页") { showPage(page.number - 1) }.disabled(page.number == 0)
+                    Text("\(page.number + 1) / \(page.pageCount)").font(.caption.monospaced()).fixedSize()
+                    Button("下一页") { showPage(page.number + 1) }.disabled(page.number + 1 >= page.pageCount)
+                }
             }
             Text("收到响应只证明连接有数据，不保证业务成功。撤销会同时暂停学习；恢复后需重新观察，不会立即添加规则。").font(.caption).foregroundStyle(Theme.muted)
         }
@@ -366,7 +369,7 @@ struct FallbackLearningPopover: View {
         .frame(height: (embedded && fillHeight) ? nil : (embedded ? 520 : 680))
         .disabled(model.isBusy)
         .onAppear { refresh(model.stats) }
-        .onReceive(model.$stats.dropFirst()) { refresh($0) }
+        .onReceive(model.$snapshot.map(\.stats).dropFirst()) { refresh($0) }
         .onChange(of: search) { _ in showPage(0) }
         .onChange(of: tab) { _ in service = ""; route = ""; scope = ""; showPage(0) }
         .onChange(of: service) { _ in showPage(0) }

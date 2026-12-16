@@ -75,9 +75,26 @@ CLI 的模式修改保存配置后要重启应用；App 中的对应操作会协
 gateway routing list --json
 ```
 
+大批量编辑支持 `gateway routing set --stdin`。标准输入为单个 JSON 对象，必须包含完整的新规则数组 `rules` 和读取时的原始规则数组 `expected`。如果有并发更新，写入会被拒绝，请重新读取、合并再应用。空的 `rules` 数组会清空所有规则。
+
 写入使用 `gateway routing set --rules-json '<完整规则数组>'`。**这是替换整份规则，不是追加一条。** 先读取、保留其他规则与原顺序，再构造完整数组；不要把单条示例当成可直接执行的追加命令。新手用 App 的“配置规则 → 添加 → 查看变更 → 应用规则”更容易检查影响。
 
-类型为 `src-ip`、`domain`、`domain-suffix`、`ip-cidr`；动作是 `proxy`、`direct`、`reject`。设备策略优先，同类规则按全局顺序首次命中。
+类型为 `src-ip`、`domain`、`domain-suffix`、`ip-cidr`；动作支持 `proxy`、`proxy:<节点或组名>`、`direct`、`reject`。设备策略优先，同类规则按全局顺序首次命中。
+
+### 链式出口节点组与规则迁移（v4.7.1）
+
+先用 `gateway egress upstreams list` 和 `gateway egress groups list` 核对现有节点和组。下面的示例假设已有 `alpha` 和 `beta` 两个节点，且 `ai` 组名尚未使用。`add` 也能更新同名组。
+
+```bash
+gateway egress groups add --name ai --members alpha,beta --active alpha
+gateway egress groups select ai beta
+gateway egress groups list --json
+```
+
+只有出口为 `proxy:ai` 的规则会跟随该组。`gateway egress groups disable ai` 让这些连接走主代理，`gateway egress groups enable ai` 恢复选中的成员。
+
+- `gateway routing switch --from proxy:alpha --to proxy:ai` 会原位修改指向 `proxy:alpha` 的**所有**规则。如果只调整一部分，请在 App 中逐条选定出口。
+- `gateway routing copy --from proxy:alpha --to proxy:ai` 保留原规则并在末尾添加副本，目标出口上已有的相同条目会跳过。原规则优先匹配，拷贝后请用 `gateway routing list` 检查顺序。
 
 ## 自动学习与导出 Agent Skill
 

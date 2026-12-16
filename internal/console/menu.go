@@ -66,6 +66,17 @@ func (c *consoleUI) drawMainMenu() {
 		}
 		fmt.Fprintf(c.out, "  链式出口: %s\n", strings.Join(names, ", "))
 	}
+	if len(status.UpstreamGroups) > 0 {
+		gNames := make([]string, 0, len(status.UpstreamGroups))
+		for _, g := range status.UpstreamGroups {
+			if g.Enabled {
+				gNames = append(gNames, fmt.Sprintf("%s→%s", g.Name, g.Active))
+			} else {
+				gNames = append(gNames, fmt.Sprintf("%s(已关)", g.Name))
+			}
+		}
+		fmt.Fprintf(c.out, "  链式分组: %s\n", strings.Join(gNames, ", "))
+	}
 
 	fmt.Fprintln(c.out)
 	if status.Running {

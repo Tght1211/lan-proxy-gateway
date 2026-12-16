@@ -21,14 +21,15 @@ struct RoutingChangesSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            HStack {
+            HStack(spacing: 12) {
+                EditorSymbol("arrow.left.arrow.right")
                 VStack(alignment: .leading, spacing: 5) {
                     Text("规则变更对比").font(.title2.bold())
                     Text("仅展示发生变化的规则；分组、动作、来源和全局优先级都会参与对比。")
                         .font(.caption).foregroundStyle(Theme.muted)
                 }
                 Spacer()
-                Button("关闭") { dismiss() }.buttonStyle(StudioButtonStyle())
+                Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(StudioButtonStyle())
             }
             Picker("对比范围", selection: $section) {
                 Text("我的修改 \(review.localChanges.count)").tag("local")

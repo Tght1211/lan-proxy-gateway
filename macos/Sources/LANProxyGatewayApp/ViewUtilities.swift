@@ -5,7 +5,16 @@ import UniformTypeIdentifiers
 
 struct NoticeBar: View {
     let text: String
-    var body: some View { Label(text, systemImage: "checkmark.circle.fill").font(.subheadline.weight(.medium)).foregroundStyle(Color.black).padding(.horizontal, 14).frame(minHeight: 38).background(Theme.lime).clipShape(RoundedRectangle(cornerRadius: Theme.radiusSmall)).shadow(color: Color.black.opacity(0.4), radius: 10, y: 4) }
+    var body: some View {
+        HStack(spacing: 9) {
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.lime)
+            Text(text).font(.subheadline.weight(.medium)).foregroundStyle(Theme.text)
+        }
+        .padding(.horizontal, 16).frame(minHeight: 40)
+        .background(Theme.panelRaised, in: Capsule())
+        .overlay(Capsule().stroke(Theme.border))
+        .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+    }
 }
 
 struct IconButtonStyle: ButtonStyle {
@@ -14,16 +23,8 @@ struct IconButtonStyle: ButtonStyle {
 
 struct ActionButtonStyle: ButtonStyle {
     let tint: Color
-    @Environment(\.isEnabled) private var isEnabled
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(Theme.canvas)
-            .padding(.horizontal, 13)
-            .frame(minHeight: 30)
-            .background(tint.opacity(configuration.isPressed ? 0.72 : (isEnabled ? 0.92 : 0.42)))
-            .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSmall))
-            .opacity(isEnabled ? 1 : 0.75)
+        ConsoleButton(configuration: configuration, tint: tint)
     }
 }
 
@@ -40,7 +41,9 @@ extension Text {
 extension String { var nonEmpty: String? { isEmpty ? nil : self } }
 
 func bytes(_ value: Int64) -> String { ByteCountFormatter.string(fromByteCount: value, countStyle: .file) }
-func shortBytes(_ value: Int64) -> String { ByteCountFormatter.string(fromByteCount: value, countStyle: .file) }
+func shortBytes(_ value: Int64) -> String {
+    value < 1000 ? "\(value) B" : bytes(value)
+}
 func speed(_ fiveSecondBytes: Int64) -> String { bytes(fiveSecondBytes / 5) + "/s" }
 func uptime(_ seconds: Int64) -> String { seconds > 3600 ? "\(seconds / 3600)H" : "\(max(seconds / 60, 0))M" }
 func formatMS(_ value: Double?) -> String { guard let value, value > 0 else { return "--" }; return String(format: "%.1f ms", value) }
@@ -117,13 +120,6 @@ func suggestedDeviceIPs(gateway: String, occupied: Set<String>) -> [String] {
         .filter { $0 != gateway && !occupied.contains($0) }
         .prefix(5)
         .map { $0 }
-}
-
-func suggestionsRange(_ suggestions: [String]) -> String {
-    guard let first = suggestions.first else { return "暂不可用" }
-    guard let last = suggestions.last, last != first else { return first }
-    let lastOctet = last.split(separator: ".").last.map(String.init) ?? last
-    return "\(first)–\(lastOctet)"
 }
 
 func suggestionPrefix(_ suggestions: [String]) -> String {

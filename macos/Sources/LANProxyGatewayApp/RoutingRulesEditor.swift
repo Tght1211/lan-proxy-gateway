@@ -3,11 +3,6 @@ import Charts
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct RuleGroupPreset {
-    let name: String
-    let rules: [RoutingRule]
-}
-
 let ruleGroupPresets: [RuleGroupPreset] = {
     guard let url = Bundle.main.url(forResource: "default_routing", withExtension: "json")
         ?? Bundle.module.url(forResource: "default_routing", withExtension: "json"),
@@ -24,7 +19,6 @@ struct RoutingRulesEditor: View {
     @State private var saveError: String?
     @State private var editorMode = "list"
     @State private var text = ""
-    @State private var parseNote: String?
     @State private var selectedGroupID: UUID?
     @State private var source = "all"
     @State private var ruleSearch = ""
@@ -37,6 +31,8 @@ struct RoutingRulesEditor: View {
     @State private var externalChanges: [RoutingRuleChange] = []
     @State private var syncNotice: String?
     @State private var review: RoutingReview?
+    @State private var showLibrary = false
+    @State private var showOverlaps = false
 
     private let embedded: Bool
 
@@ -48,10 +44,6 @@ struct RoutingRulesEditor: View {
     }
 
     private var flatRules: [RoutingRule] { RoutingDraftOrder.rules(flattenGroups(groups), order: ruleOrder) }
-    private var localChangeCount: Int {
-        guard let draft = currentDraft() else { return 0 }
-        return RoutingRuleComparison.changes(from: baselineRules, to: draft).count
-    }
     private var filter: RoutingEditorFilter {
         RoutingEditorFilter(query: ruleSearch, action: source, origin: originFilter)
     }
@@ -78,61 +70,45 @@ struct RoutingRulesEditor: View {
     }
 
     var body: some View {
+        let parsed = editorMode == "text" ? parseRuleLines(text) : nil
+        let issues = parsed?.skipped ?? []
+        let draft = parsed.map { RoutingRuleComparison.aligned($0.rules, to: flatRules) } ?? flatRules
+        let overlaps = editorMode == "list" ? RoutingCoverage(draft).overlaps : []
+        let localChangeCount = issues.isEmpty ? RoutingRuleComparison.changes(from: baselineRules, to: draft).count : 0
         VStack(spacing: 0) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("分流规则").font(.title3.weight(.semibold))
-                    Text("所有接入方式共用规则；保存后即时生效。")
-                        .font(.caption).foregroundStyle(Theme.cyan)
-                    Text("设备策略优先；其他规则按全局顺序首条命中。")
-                        .font(.caption).foregroundStyle(Theme.muted)
-                }
-                Spacer()
-                StudioTabs(title: "编辑方式", selection: Binding(get: { editorMode }, set: { mode in
-                    if mode == "text" { text = serializeRuleLines(flatRules); parseNote = nil; editorMode = mode }
-                    else if syncTextToDraft() { editorMode = mode }
-                }), items: [("list", "交互式", ""), ("text", "文本式", "")], compact:true)
-                if editorMode == "list" {
-                    Menu {
-                        if !model.namedUpstreams.isEmpty {
-                            Section("AI 链式分流模板") {
-                                ForEach(model.namedUpstreams) { upstream in
-                                    Button("AI 常用域名 → \(upstream.name)") {
-                                        addPreset(aiChainedPreset(for: upstream))
-                                    }
-                                }
-                            }
-                            Divider()
-                        }
-                        Section("预设分组 · 走上游代理") {
-                            ForEach(ruleGroupPresets, id: \.name) { preset in
-                                Button(preset.name) { addPreset(preset) }
-                            }
-                        }
-                        Divider()
-                        Button { addCustomGroup() } label: { Label("自定义分组", systemImage: "folder.badge.plus") }
-                        Button { addUngroupedRule() } label: { Label("单条规则", systemImage: "plus") }
-                    } label: {
-                        Label("添加", systemImage: "plus")
+            HStack(spacing: 14) {
+                if editorMode == "list", !groups.isEmpty {
+                    StudioTabs(title: "规则动作筛选", selection: filterBinding($source),
+                               items: [("all","全部",""), ("proxy","代理","cloud"), ("direct","直连","globe"), ("reject","拒绝","ban")], compact: true)
+                        .help("筛选仅改变显示，应用时保留全部规则及全局顺序。")
+                    searchToolbar
+                    if source != "all" || !ruleSearch.isEmpty || originFilter != "all" {
+                        Button("重置", action: clearFilters)
                     }
-                    .menuStyle(.borderedButton)
-                    .fixedSize()
+                    Divider().frame(height: 22)
+                } else {
+                    Text(editorMode == "text" ? "文本编辑" : "分流规则").font(.headline)
+                    Spacer()
+                    if editorMode == "list" { addMenu }
                 }
+                if editorMode == "list" {
+                    Button { showLibrary = true } label: {
+                        Label("内置规则库", systemImage: "square.grid.2x2")
+                    }.fixedSize().help("预览可选服务，添加到当前草稿")
+                }
+                StudioTabs(title: "编辑方式", selection: Binding(get: { editorMode }, set: { mode in
+                    guard mode != editorMode else { return }
+                    if mode == "text" { text = serializeRuleLines(flatRules); editorMode = mode }
+                    else if syncTextToDraft() { editorMode = mode }
+                }), items: [("list", "列表", ""), ("text", "文本", "")], compact:true)
             }
-            .padding(.horizontal, 20).padding(.vertical, 16)
+            .padding(.horizontal, 16).padding(.vertical, 12)
             .background(Theme.panel)
             Divider().overlay(Theme.border)
 
-            HStack(spacing: 16) {
-                StudioTabs(title: "规则动作筛选", selection:filterBinding($source), items:[("all","全部规则",""),("proxy","代理出口","cloud"),("direct","本机直连","globe"),("reject","拒绝","ban")], compact:true)
-                    .help("按规则动作筛选，混合分组只显示匹配动作的规则。筛选不改变全局顺序，保存时保留未显示的规则。")
-                Spacer()
-                Text("\(flatRules.count) 条规则 · \(groups.count) 个分组").font(.caption).foregroundStyle(Theme.muted)
-            }.padding(.horizontal, 20).padding(.vertical, 10)
-            if editorMode == "list" && !groups.isEmpty { searchToolbar }
             if editorMode == "text" {
                 VStack(alignment: .leading, spacing: 8) {
-					Text("每行一条：类型,值,动作。支持 DOMAIN / DOMAIN-SUFFIX / IP-CIDR / SRC-IP；动作支持 PROXY、PROXY:<节点名>（链式出口）、DIRECT、REJECT。SRC-IP 是设备级前置规则，优先于域名规则。「# == 分组: 名称 ==」行开始一个分组，「# == 未分组 ==」结束分组；其他 # 行为注释。")
+                    Text("正在编辑全部规则，按行从上到下匹配，设备策略优先。每行填写 类型,值,动作，例如 DOMAIN,example.com,PROXY。支持 DOMAIN、DOMAIN-SUFFIX、IP-CIDR、SRC-IP。动作可用 PROXY、PROXY:<节点或组名>、DIRECT、REJECT。省略动作时使用主代理。")
                         .font(.caption).foregroundStyle(Theme.muted)
                         .fixedSize(horizontal: false, vertical: true)
                     TextEditor(text: $text)
@@ -143,15 +119,21 @@ struct RoutingRulesEditor: View {
                         .background(Theme.panel)
                         .overlay(RoundedRectangle(cornerRadius: Theme.radius).stroke(Theme.border, lineWidth: 0.8))
                         .clipShape(RoundedRectangle(cornerRadius: Theme.radius))
-                    if let parseNote {
-                        Text(parseNote).font(.caption2).foregroundStyle(Theme.yellow)
+                    if !issues.isEmpty {
+                        Label(issues.prefix(3).joined(separator: " · "), systemImage: "exclamationmark.triangle")
+                            .font(.caption).foregroundStyle(Theme.coral).textSelection(.enabled)
+                    } else {
+                        Text("用「# == 分组: 名称 ==」开始分组，「# == 未分组 ==」结束分组。保留行尾「# 自动学习」可保留学习标记。")
+                            .font(.caption).foregroundStyle(Theme.muted)
                     }
                 }
                 .padding(20)
             } else if groups.isEmpty {
                 VStack(spacing: 12) {
-                    Image(systemName: "arrow.triangle.branch").font(.system(size: 28)).foregroundStyle(Theme.muted)
-                    Text("暂无规则，未配置的域名先直连").font(.callout).foregroundStyle(Theme.muted)
+                    EditorSymbol("arrow.triangle.branch")
+                    Text("添加第一条分流规则").font(.title3.bold())
+                    Text("未配置规则时使用默认出口。可从预设开始，或在「添加」中自定义分组。")
+                        .font(.callout).foregroundStyle(Theme.muted)
                     HStack(spacing: 8) {
                         ForEach(ruleGroupPresets.prefix(3), id: \.name) { preset in
                             Button("添加 \(preset.name)") { addPreset(preset) }.buttonStyle(StudioButtonStyle())
@@ -163,8 +145,8 @@ struct RoutingRulesEditor: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 HSplitView {
-                    groupDirectory.frame(minWidth: 170, idealWidth: 240, maxWidth: 380)
-                    rulePane.frame(minWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
+                    groupDirectory.frame(minWidth: 170, idealWidth: 234, maxWidth: 285)
+                    rulePane.frame(minWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
 
@@ -179,13 +161,18 @@ struct RoutingRulesEditor: View {
                         .font(.caption).foregroundStyle(configurationConflict ? Theme.yellow : Theme.muted)
                 }
                 HStack(spacing: 8) {
-                    Text(localChangeCount == 0 ? "没有未应用的修改" : "\(localChangeCount) 条未应用变更")
+                    Image(systemName: !issues.isEmpty ? "exclamationmark.triangle" : localChangeCount == 0 ? "checkmark.circle" : "pencil.circle.fill")
+                        .foregroundStyle(!issues.isEmpty ? Theme.coral : localChangeCount == 0 ? Theme.muted : Theme.yellow)
+                    Text(!issues.isEmpty ? "请修正 \(issues.count) 行规则" : localChangeCount == 0 ? "没有未应用的修改" : "\(localChangeCount) 条未应用变更")
                         .font(.caption).foregroundStyle(Theme.muted)
                     Button(configurationConflict ? "查看差异并处理" : "查看变更") { openReview() }
                         .buttonStyle(StudioButtonStyle()).disabled(isSaving)
                     Spacer()
                     Button(embedded ? "撤销我的修改" : "取消") {
-                        if embedded { loadLatest(model.status?.routing ?? baselineRules) }
+                        if embedded {
+                            loadLatest(model.status?.routing ?? baselineRules)
+                            model.showNotice("已恢复到最近保存的规则")
+                        }
                         else { dismiss() }
                     }.buttonStyle(StudioButtonStyle()).disabled(isSaving)
                     Button { save() } label: {
@@ -195,16 +182,29 @@ struct RoutingRulesEditor: View {
                     .buttonStyle(ActionButtonStyle(tint: Theme.cyan))
                     .disabled((editorMode == "list" && hasInvalidRule) || isSaving || model.isBusy || configurationConflict || localChangeCount == 0)
                 }
-                if let duplicateRuleNotice {
-                    Text(duplicateRuleNotice).font(.caption2).foregroundStyle(Theme.yellow).lineLimit(1).help(duplicateRuleNotice)
+                if !overlaps.isEmpty {
+                    Button { showOverlaps = true } label: {
+                        HStack {
+                            Image(systemName: "exclamationmark.triangle")
+                            Text("\(overlaps.count) 条规则被前面的规则覆盖")
+                            Text("查看优先级与出口")
+                            Image(systemName: "chevron.right")
+                        }.font(.callout).foregroundStyle(Theme.yellow).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
                 }
             }
             .padding(.horizontal, 20).padding(.vertical, 14)
             .background(Theme.panel)
         }
-        .frame(minWidth: embedded ? 0 : 940, maxWidth: embedded ? .infinity : 940, minHeight: 600, maxHeight: embedded ? .infinity : 600).background(Theme.canvasBackground)
+        .frame(minWidth: embedded ? 0 : 940, maxWidth: embedded ? .infinity : 940, minHeight: embedded ? 0 : 600, maxHeight: embedded ? .infinity : 600).background(Theme.canvasBackground)
         .disabled(isSaving)
         .onChange(of: pageSize) { _ in rulePage = 0 }
+        .sheet(isPresented: $showLibrary) {
+            RoutingPresetLibrary(existing: flatRules, defaults: ruleGroupPresets, insert: addPreset)
+        }
+        .sheet(isPresented: $showOverlaps) {
+            RoutingOverlapSheet(overlaps: overlaps, locate: locateRule)
+        }
         .sheet(item: $review) { snapshot in
             RoutingChangesSheet(review: snapshot) { merged, latest in
                 baselineRules = latest
@@ -213,7 +213,7 @@ struct RoutingRulesEditor: View {
                 syncNotice = "已合并到草稿，请检查变更后应用。"
             }
         }
-        .onReceive(model.$status) { status in
+        .onReceive(model.$snapshot.map(\.status)) { status in
             guard !isSaving, let latest = status?.routing else { return }
             receiveLatest(latest)
         }
@@ -221,23 +221,41 @@ struct RoutingRulesEditor: View {
 
     private var searchToolbar: some View {
         HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass").foregroundStyle(Theme.muted)
-            TextField("搜索分组、域名或 IP", text: filterBinding($ruleSearch)).textFieldStyle(.plain)
-                .accessibilityLabel("搜索规则").frame(minWidth: 160)
-            if !ruleSearch.isEmpty {
-                Button { ruleSearch = ""; rulePage = 0 } label: { Image(systemName: "xmark.circle.fill") }
-                    .buttonStyle(.plain).foregroundStyle(Theme.muted).help("清除规则搜索")
-            }
-            Divider().frame(height: 18)
+            ConsoleSearch(placeholder: "搜索分组、域名或 IP", text: filterBinding($ruleSearch))
+                .frame(minWidth: 160)
             StudioSelect(title: "规则来源筛选", selection: filterBinding($originFilter),
                          options: [("all", "全部来源"), ("manual", "手动规则"), ("learned", "自动学习")], compact: true)
                 .frame(width: 120)
-            Text("匹配 \(projection.matchedCount) / \(projection.totalCount)")
-                .font(.caption.monospacedDigit()).foregroundStyle(Theme.muted)
         }
-        .padding(.horizontal, 20).padding(.vertical, 8)
-        .background(Theme.panel)
         .help("搜索、来源和出口筛选只改变显示；应用时保留全部规则。")
+    }
+
+    private var addMenu: some View {
+        Menu {
+            if !model.upstreamGroups.isEmpty || !model.namedUpstreams.isEmpty {
+                Section("AI 链式分流模板") {
+                    ForEach(model.upstreamGroups) { group in
+                        Button("AI 常用域名 → 组·\(group.name)") {
+                            addPreset(aiChainedPreset(targetName: group.name, actionValue: group.actionValue))
+                        }
+                    }
+                    ForEach(model.namedUpstreams) { upstream in
+                        Button("AI 常用域名 → \(upstream.name)") {
+                            addPreset(aiChainedPreset(targetName: upstream.name, actionValue: upstream.actionValue))
+                        }
+                    }
+                }
+                Divider()
+            }
+            Button { showLibrary = true } label: { Label("内置规则库…", systemImage: "square.grid.2x2") }
+            Divider()
+            Button { addCustomGroup(); selectLastGroup() } label: { Label("自定义分组", systemImage: "folder.badge.plus") }
+            Button { addUngroupedRule(); selectUngrouped() } label: { Label("单条规则", systemImage: "plus") }
+        } label: {
+            Label("添加", systemImage: "plus").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.cyan)
+                .padding(.horizontal, 8).frame(height: 26).background(Theme.soft, in: Capsule())
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("添加规则、分组或预设")
     }
 
     private var groupDirectory: some View {
@@ -246,33 +264,10 @@ struct RoutingRulesEditor: View {
         let currentSelectedIndex = selectedIndex(in: indices)
         return VStack(spacing: 0) {
             HStack {
-                Text("分组").font(.caption.weight(.bold)).foregroundStyle(Theme.muted)
+                Text("规则组").font(.headline)
                 Text("\(indices.count) / \(groups.count)").font(.caption2.monospacedDigit()).foregroundStyle(Theme.muted)
                 Spacer()
-                Menu {
-                    if !model.namedUpstreams.isEmpty {
-                        Section("AI 链式分流模板") {
-                            ForEach(model.namedUpstreams) { upstream in
-                                Button("AI 常用域名 → \(upstream.name)") {
-                                    addPreset(aiChainedPreset(for: upstream))
-                                    selectLastGroup()
-                                }
-                            }
-                        }
-                        Divider()
-                    }
-                    Section("预设分组 · 走上游代理") {
-                        ForEach(ruleGroupPresets, id: \.name) { preset in
-                            Button(preset.name) { addPreset(preset); selectLastGroup() }
-                        }
-                    }
-                    Divider()
-                    Button { addCustomGroup(); selectLastGroup() } label: { Label("自定义分组", systemImage: "folder.badge.plus") }
-                    Button { addUngroupedRule(); selectUngrouped() } label: { Label("单条规则", systemImage: "plus") }
-                } label: {
-                    Image(systemName: "plus.circle.fill").font(.system(size: 14)).foregroundStyle(Theme.cyan)
-                }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden)
+                addMenu
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
             Divider().overlay(Theme.border)
@@ -285,8 +280,12 @@ struct RoutingRulesEditor: View {
                 }
                 .padding(.horizontal, 8).padding(.vertical, 6)
             }
-            .background(Theme.panel)
+            .background(Theme.sidebar)
+            Divider()
+            Text("匹配 \(currentProjection.matchedCount) / \(currentProjection.totalCount) 条规则")
+                .font(.caption.monospacedDigit()).foregroundStyle(Theme.muted).frame(height: 31)
         }
+        .background(Theme.sidebar)
         .help("拖动右侧分隔条调整分组栏宽度，完整名称也可悬停查看。")
     }
 
@@ -310,14 +309,14 @@ struct RoutingRulesEditor: View {
             groupPaneToolbar(groupIndex: groupIndex)
             Divider().overlay(Theme.border)
             HStack(spacing: 8) {
-                Text("全局序号").frame(width: 40)
+                Text("顺序").frame(width: 40)
                 Text("匹配类型").frame(width: 104, alignment: .leading)
                 Text("目标域名 / IP").frame(maxWidth: .infinity, alignment: .leading)
                 Text("来源").frame(width: 30)
                 Text("出口").frame(width: 112, alignment: .leading)
                 Color.clear.frame(width: 22, height: 1)
             }
-            .font(.system(size: 10, weight: .medium)).foregroundStyle(Theme.muted)
+            .font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.muted)
             .padding(.horizontal, 20).padding(.vertical, 7).background(Theme.panelRaised.opacity(0.5))
             GeometryReader { geometry in
                 List {
@@ -382,24 +381,23 @@ struct RoutingRulesEditor: View {
             selectedGroupID = group.id; rulePage = 0
         } label: {
             HStack(spacing: 8) {
-                // 左侧优先级色条：选中时高亮，未选中时淡显
-                RoundedRectangle(cornerRadius: 2)
-                    .fill(selected ? color : color.opacity(0.35))
-                    .frame(width: 3)
-                Circle().fill(color).frame(width: 6, height: 6)
-                VStack(alignment: .leading, spacing: 1) {
+                Image(systemName: summary == "mixed" ? "arrow.triangle.branch" : summary == "reject" ? "nosign" : summary == "direct" ? "globe" : "cloud")
+                    .font(.system(size: 14, weight: .semibold)).foregroundStyle(color)
+                    .frame(width: 33, height: 33).background(color.opacity(0.11), in: RoundedRectangle(cornerRadius: 9))
+                VStack(alignment: .leading, spacing: 4) {
                     Text(group.name.isEmpty ? "未分组" : group.name)
-                        .font(.system(size: 12, weight: selected ? .bold : .semibold))
+                        .font(.system(size: 13, weight: selected ? .bold : .semibold))
                         .foregroundStyle(selected ? Color.primary : Color.primary.opacity(0.85))
                         .lineLimit(1)
                     Text("\(matchingCount.map { "\($0) / " } ?? "")\(group.rules.count) 条 · \(groupActionLabel(group))")
-                        .font(.system(size: 9)).foregroundStyle(Theme.muted)
+                        .font(.system(size: 11)).foregroundStyle(Theme.muted).lineLimit(1)
                 }
-                Spacer()
+                Spacer(minLength: 1)
+                if selected { Image(systemName: "chevron.right").foregroundStyle(color).font(.caption) }
             }
             .padding(.horizontal, 8).padding(.vertical, 7)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(selected ? color.opacity(0.10) : Color.clear)
+            .background(selected ? color.opacity(0.14) : Color.clear)
             .clipShape(RoundedRectangle(cornerRadius: 6))
         }
         .buttonStyle(.plain)
@@ -418,6 +416,15 @@ struct RoutingRulesEditor: View {
         if action == "reject" { return "拒绝" }
         if action.hasPrefix("proxy:") {
             let name = String(action.dropFirst(6))
+            if let grp = model.upstreamGroups.first(where: { $0.name == name }) {
+                if !grp.enabled {
+                    return short ? "组·\(name)(关)" : "节点组·\(name)（已关→主代理）"
+                }
+                if let active = grp.active, !active.isEmpty {
+                    return short ? "组·\(name)(\(active))" : "节点组·\(name)（\(active)）"
+                }
+                return short ? "组·\(name)" : "节点组·\(name)"
+            }
             let isChained = model.namedUpstreams.first(where: { $0.name == name })?.isChained ?? true
             return isChained ? "链式·\(name)" : "节点·\(name)"
         }
@@ -431,6 +438,12 @@ struct RoutingRulesEditor: View {
             ("reject", "拒绝")
         ]
         var seen: Set<String> = ["proxy", "direct", "reject"]
+        for g in model.upstreamGroups {
+            let val = g.actionValue
+            if seen.insert(val).inserted {
+                opts.append((val, actionDisplayLabel(val, short: short)))
+            }
+        }
         for u in model.namedUpstreams {
             let val = u.actionValue
             if seen.insert(val).inserted {
@@ -443,18 +456,17 @@ struct RoutingRulesEditor: View {
         return opts
     }
 
-    private func aiChainedPreset(for upstream: NamedUpstreamStatus) -> RuleGroupPreset {
-        let action = upstream.actionValue
+    private func aiChainedPreset(targetName: String, actionValue: String) -> RuleGroupPreset {
         let domains = [
             "openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com",
             "anthropic.com", "claude.ai",
             "gemini.google.com", "generativelanguage.googleapis.com", "aistudio.google.com",
             "perplexity.ai", "cursor.sh", "cursor.com", "x.ai", "grok.com"
         ]
-        let groupName = "AI 链式 · \(upstream.name)"
+        let groupName = "AI 链式 · \(targetName)"
         return RuleGroupPreset(
             name: groupName,
-            rules: domains.map { RoutingRule(type: "domain-suffix", value: $0, action: action, group: groupName) }
+            rules: domains.map { RoutingRule(type: "domain-suffix", value: $0, action: actionValue, group: groupName) }
         )
     }
 
@@ -469,8 +481,9 @@ struct RoutingRulesEditor: View {
             HStack(spacing: 10) {
                 TextField("分组名", text: $groups[groupIndex].name)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 13, weight: .bold))
-                    .frame(minWidth: 90, maxWidth: 200)
+                    .font(.system(size: 16, weight: .bold))
+                    .frame(minWidth: 90, maxWidth: 180)
+                    .help("点按修改分组名称")
                 Text("\(count) 条").font(.caption).foregroundStyle(Theme.muted)
                 if !globalRange.isEmpty {
                     Text(globalRange).font(.caption2).foregroundStyle(Theme.muted.opacity(0.8))
@@ -484,7 +497,10 @@ struct RoutingRulesEditor: View {
                 }
                 Button {
                     addRule(to: groupIndex)
-                } label: { Image(systemName: "plus").font(.system(size: 11, weight: .bold)) }
+                } label: {
+                    Image(systemName: "plus").font(.system(size: 12, weight: .bold))
+                        .frame(width: 26, height: 26).background(Theme.soft, in: Circle())
+                }
                 .buttonStyle(.plain).foregroundStyle(Theme.cyan).help("向此分组添加规则")
                 Button { guard groupIndex > 0 else { return }; moveGroupPriority(groupIndex, offset: -1) } label: {
                     Image(systemName: "arrow.up").font(.system(size: 10))
@@ -595,11 +611,11 @@ struct RoutingRulesEditor: View {
             TextField(placeholder(for: rule.wrappedValue.type), text: rule.value)
                 .textFieldStyle(.plain)
                 .font(.system(size: 12, design: .monospaced))
-                .padding(.horizontal, 7).frame(width: targetWidth, height: 26)
-                .background(Theme.panelRaised.opacity(0.5)).clipShape(RoundedRectangle(cornerRadius: 4))
+                .padding(.horizontal, 7).frame(width: targetWidth, height: 30)
+                .background(Theme.panelRaised.opacity(0.65)).clipShape(RoundedRectangle(cornerRadius: 4))
                 .help(rule.wrappedValue.value)
             Text(rule.wrappedValue.learned ? "学习" : "手动")
-                .font(.system(size: 9)).foregroundStyle(rule.wrappedValue.learned ? Theme.yellow : Theme.muted)
+                .font(.system(size: 11)).foregroundStyle(rule.wrappedValue.learned ? Theme.yellow : Theme.muted)
                 .frame(width: 30)
                 .help(rule.wrappedValue.learned ? "自动学习规则，保留原有动作与匹配范围" : "明确配置的手动规则")
             actionPill(rule.action)
@@ -643,7 +659,8 @@ struct RoutingRulesEditor: View {
         let value = action.wrappedValue
         let color = actionColor(value)
         StudioSelect(title:"规则出口",selection:action,options:actionOptions(including: value, short: true),compact:true)
-            .frame(width:112).foregroundStyle(color)
+            .frame(width: 112).foregroundStyle(color).tint(color)
+            .background(color.opacity(0.10), in: RoundedRectangle(cornerRadius: 7))
         .help("选择该规则的出口动作（含已配置的链式/扩展节点）")
     }
 
@@ -706,14 +723,23 @@ struct RoutingRulesEditor: View {
     }
 
     private func addPreset(_ preset: RuleGroupPreset) {
-        let newRules = RoutingPresetInsertion.rules(preset.rules, excluding: flatRules)
-        guard !newRules.isEmpty else { return }
+        let previous = flatRules
+        let newRules = RoutingPresetInsertion.rules(preset.rules, excluding: previous)
+        guard !newRules.isEmpty else {
+            model.showNotice("已有规则覆盖这些目标，已保留原出口")
+            return
+        }
+        ruleOrder = previous.map(\.id) + newRules.map(\.id)
         if let index = groups.firstIndex(where: { $0.name == preset.name }) {
             groups[index].rules.append(contentsOf: newRules)
             groups[index].collapsed = false
         } else {
             groups.append(RuleGroupDraft(name: preset.name, rules: newRules))
         }
+        clearFilters()
+        selectedGroupID = groups.first { $0.name == preset.name }?.id
+        let skipped = preset.rules.count - newRules.count
+        model.showNotice("已加入草稿 \(newRules.count) 条" + (skipped > 0 ? "，跳过 \(skipped) 条已有规则" : "") + "，应用后生效")
     }
 
     private func addCustomGroup() {
@@ -767,29 +793,12 @@ struct RoutingRulesEditor: View {
         }
     }
 
-    // duplicateRuleNotice lists rules that appear more than once (same type +
-    // value) so users can clean up cross-group duplicates.
-    private var duplicateRuleNotice: String? {
-        var seen: [String: [String]] = [:]
-        for group in groups {
-            let groupLabel = group.name.isEmpty ? "未分组" : group.name
-            for rule in group.rules {
-                let value = rule.value.trimmingCharacters(in: .whitespaces).lowercased()
-                guard !value.isEmpty else { continue }
-                seen["\(rule.type),\(value)", default: []].append(groupLabel)
-            }
-        }
-        let duplicates = seen.filter { $0.value.count > 1 }
-        guard !duplicates.isEmpty else { return nil }
-        let details = duplicates
-            .sorted { $0.key < $1.key }
-            .prefix(3)
-            .map { key, places -> String in
-                let value = key.split(separator: ",").last.map(String.init) ?? key
-                return "\(value)（\(places.joined(separator: " / "))）"
-            }
-        let suffix = duplicates.count > 3 ? " 等 \(duplicates.count) 条" : ""
-        return "重复规则：\(details.joined(separator: "；"))\(suffix)"
+    private func locateRule(_ id: UUID) {
+        guard let group = groups.first(where: { $0.rules.contains(where: { $0.id == id }) }),
+              let rule = group.rules.first(where: { $0.id == id }) else { return }
+        clearFilters()
+        selectedGroupID = group.id
+        ruleSearch = rule.value
     }
 
     // MARK: save / text sync
@@ -810,7 +819,7 @@ struct RoutingRulesEditor: View {
     private func loadLatest(_ rules: [RoutingRule]) {
         baselineRules = rules
         replaceDraft(rules)
-        configurationConflict = false; saveError = nil; parseNote = nil; syncNotice = nil
+        configurationConflict = false; saveError = nil; syncNotice = nil
         externalChanges = []
     }
 
@@ -897,38 +906,14 @@ struct RoutingRulesEditor: View {
         }
     }
 
-    private var ruleTemplateText: String {
-        """
-        # 每行一条规则：类型,值,动作（删掉行首 # 即可启用）
-        # 动作：PROXY 走上游代理 / DIRECT 本机直连 / REJECT 拒绝
-        # 「# == 分组: 名称 ==」开始一个分组，「# == 未分组 ==」结束分组
-
-        # == 分组: YouTube ==
-        # DOMAIN-SUFFIX,youtube.com,PROXY
-        # DOMAIN-SUFFIX,googlevideo.com,PROXY
-
-        # == 分组: 国内直连 ==
-        # DOMAIN-SUFFIX,bilibili.com,DIRECT
-        # DOMAIN-SUFFIX,qq.com,DIRECT
-
-        # == 未分组 ==
-        # DOMAIN-SUFFIX,doubleclick.net,REJECT
-        # IP-CIDR,203.0.113.0/24,REJECT
-        """
-    }
-
     @discardableResult
     private func syncTextToDraft() -> Bool {
         let result = parseRuleLines(text)
-        guard result.skipped.isEmpty else {
-            parseNote = "无法识别 \(result.skipped.count) 行：\(result.skipped.prefix(3).joined(separator: "；"))。请修正后再应用。"
-            saveError = parseNote
-            return false
-        }
+        guard result.skipped.isEmpty else { return false }
         let rules = RoutingRuleComparison.aligned(result.rules, to: flatRules)
         groups = makeGroupDrafts(rules)
         ruleOrder = rules.map(\.id)
-        parseNote = nil; saveError = nil
+        saveError = nil
         return true
     }
 

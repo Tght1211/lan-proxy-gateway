@@ -160,13 +160,17 @@ func (a *App) Health() HealthSnapshot {
 }
 
 func (a *App) ExitHealth() map[string]HealthSnapshot {
+	return a.exitHealth(a.getCfg().Egress.Mode)
+}
+
+func (a *App) exitHealth(mode string) map[string]HealthSnapshot {
 	result := make(map[string]HealthSnapshot)
 	if a.directHealth != nil {
 		snapshot := a.directHealth.snapshot()
 		snapshot.Target = directProbeTarget
 		result[config.EgressDirect] = snapshot
 	}
-	if a.getCfg().Egress.Mode == config.EgressProxy && a.health != nil {
+	if mode == config.EgressProxy && a.health != nil {
 		snapshot := a.health.snapshot()
 		snapshot.Target = probeTarget
 		result[config.EgressProxy] = snapshot
@@ -258,11 +262,13 @@ func (a *App) probeIdentity(ctx context.Context, dialer relay.Dialer, egress con
 	state.recordIdentity(identity, key)
 }
 
+var egressIdentityURL = "https://ipwho.is/"
+
 func lookupEgressIdentity(ctx context.Context, dialer relay.Dialer) (*EgressIdentity, error) {
 	transport := &http.Transport{DialContext: dialer.DialContext, ForceAttemptHTTP2: true}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, Timeout: 8 * time.Second}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://ipwho.is/", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, egressIdentityURL, nil)
 	if err != nil {
 		return nil, err
 	}

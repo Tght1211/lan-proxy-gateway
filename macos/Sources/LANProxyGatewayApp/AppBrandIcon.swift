@@ -86,7 +86,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         refreshIcon(isRunning: model.isRunning)
 
         cancellables.removeAll()
-        model.$status
+        model.$snapshot.map(\.status)
             .map { $0?.running == true }
             .removeDuplicates()
             .receive(on: RunLoop.main)
@@ -111,22 +111,15 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private func populateMenu(_ menu: NSMenu) {
         menu.removeAllItems()
         if let model {
-            let statusLine: String
-            if model.isRunning {
-                let ip = model.status?.gateway.localIP.nonEmpty ?? "--"
-                statusLine = model.isProxyDown
-                    ? "网关运行中（代理已降级直连） · \(ip)"
-                    : "网关运行中 · \(ip)"
-            } else {
-                statusLine = "网关核心已停止"
-            }
+            let statusLine = model.snapshot.summary + (model.status?.gateway.localIP.nonEmpty.map { " · \($0)" } ?? "")
             let header = NSMenuItem(title: statusLine, action: nil, keyEquivalent: "")
             header.isEnabled = false
             menu.addItem(header)
-            if model.isRunning {
-                let proxyMS = model.stats?.health(for: "proxy")?.latencyMS
-                let latencyText = (proxyMS != nil && proxyMS! > 0) ? "\(Int(proxyMS!.rounded())) ms" : "--"
-                let detail = NSMenuItem(title: "活跃设备 \(model.activeDeviceCount) 台 · 代理延迟 \(latencyText)", action: nil, keyEquivalent: "")
+            if let stats = model.stats {
+                let probe = stats.recentProbe(for: "proxy")
+                let latencyText = model.isProxyDown || probe?.ok == false ? "异常" : (probe.map { formatMS($0.latencyMS) } ?? "待检测")
+                let extra = stats.egress == "proxy" ? " · 代理探测 \(latencyText)" : ""
+                let detail = NSMenuItem(title: "活跃设备 \(model.activeDeviceCount) 台\(extra)", action: nil, keyEquivalent: "")
                 detail.isEnabled = false
                 menu.addItem(detail)
             }
@@ -135,7 +128,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         menu.addItem(withTitle: "打开控制台", action: #selector(openConsole), keyEquivalent: "")
         menu.addItem(.separator())
 
-        guard let model else {
+        guard let model, model.status != nil else {
+            menu.addItem(withTitle: "退出", action: #selector(quit), keyEquivalent: "q")
             for item in menu.items { item.target = self }
             return
         }

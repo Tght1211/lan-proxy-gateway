@@ -9,17 +9,33 @@ struct WiFiGuideView: View {
     @State private var console="PS5"
     @State private var region="港版"
     @State private var band="5 GHz"
-    @State private var ssid=UserDefaults.standard.string(forKey:"hotspotMemoSSID") ?? "GrandLine"
+    @State private var ssid=UserDefaults.standard.string(forKey:"hotspotMemoSSID") ?? "LAN-Gateway"
     @State private var security=UserDefaults.standard.string(forKey:"hotspotMemoSecurity") ?? "WPA2/WPA3 个人级"
     @State private var password=""
     @State private var message=""
     @State private var passwordLoaded=false
     var body: some View {
         VStack(alignment:.leading,spacing:20) {
-            HStack { Text("Wi-Fi 接入指南").font(.title2.weight(.semibold));Spacer();Button { dismiss() } label:{Image(systemName:"xmark")}.buttonStyle(.plain).accessibilityLabel("关闭") }
+            HStack {
+                EditorSymbol("wifi")
+                Text("Wi-Fi 接入指南").font(.title2.weight(.semibold))
+                Spacer()
+                Button { dismiss() } label: { Image(systemName: "xmark") }
+                    .buttonStyle(IconButtonStyle()).accessibilityLabel("关闭").keyboardShortcut(.cancelAction)
+            }
             HStack {
                 ForEach(Array(["Mac 共享","Wi-Fi 设置","连接设备"].enumerated()),id:\.offset) { index,title in
-                    HStack { Text(index < step ? "✓":"\(index+1)").frame(width:26,height:26).background(index == step ? Theme.cyan.opacity(0.2):Theme.panelRaised).clipShape(Circle());Text(title).foregroundStyle(index == step ? Color.primary:Theme.muted) };if index<2 {Spacer()}
+                    HStack(spacing: 8) {
+                        Text(index < step ? "✓" : "\(index + 1)")
+                            .font(.system(size: 12, weight: .bold, design: .rounded))
+                            .foregroundStyle(index <= step ? Theme.canvas : Theme.muted)
+                            .frame(width: 26, height: 26)
+                            .background(index <= step ? Theme.cyan : Theme.panelRaised, in: Circle())
+                        Text(title).foregroundStyle(index == step ? Theme.text : Theme.muted)
+                    }
+                    if index < 2 {
+                        Rectangle().fill(index < step ? Theme.cyan : Theme.border).frame(height: 1).padding(.horizontal, 6)
+                    }
                 }
             }.font(.callout)
             Divider()
@@ -27,8 +43,8 @@ struct WiFiGuideView: View {
                 VStack(alignment:.leading,spacing:18) {
                     if step == 0 {
                         Text("把 Mac 的网络共享给 Wi-Fi").font(.title3.weight(.semibold))
-                        SetupValue("系统设置", "通用 → 共享 → 互联网共享")
-                        SetupValue("共享来源 / 共享给", "以太网 → Wi-Fi")
+                        SetupValue("系统设置", "通用 → 共享 → 互联网共享", copyable: false)
+                        SetupValue("共享来源 / 共享给", "以太网 → Wi-Fi", copyable: false)
                         Text("先打开 Mac 的 Wi-Fi，再设置热点名称、安全性与密码。").foregroundStyle(Theme.muted)
                         Button("打开系统共享设置") { NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.Sharing-Settings.extension")!) }.buttonStyle(StudioButtonStyle(primary:true))
                     } else if step == 1 {

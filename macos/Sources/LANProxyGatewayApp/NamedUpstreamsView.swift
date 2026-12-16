@@ -1,147 +1,75 @@
 import SwiftUI
 
-struct ClashParsedNode {
-    var name: String
-    var type: String
-    var host: String
-    var port: Int
-    var username: String
-    var password: String
-    var tls: Bool
-    var skipCertVerify: Bool
-}
-
-enum ClashNodeYAMLParser {
-    /// Parses the first HTTP/HTTPS/SOCKS5 node inside a Clash/Mihomo YAML snippet
-    /// (supports both full Clash config containing `proxies:` and single-node excerpts).
-    static func parse(_ raw: String) -> ClashParsedNode? {
-        let lines = raw.components(separatedBy: .newlines)
-        var inProxies = !raw.contains("proxies:")
-        var fields: [String: String] = [:]
-        var startedNode = false
-
-        func commitIfValid() -> ClashParsedNode? {
-            guard let host = fields["server"], !host.isEmpty,
-                  let portStr = fields["port"], let port = Int(portStr), (1...65535).contains(port) else {
-                return nil
-            }
-            var type = (fields["type"] ?? "http").lowercased()
-            var tls = (fields["tls"] ?? "").lowercased() == "true"
-            if type == "https" {
-                type = "http"
-                tls = true
-            }
-            guard type == "http" || type == "socks5" else { return nil }
-            let rawName = (fields["name"] ?? "node")
-                .lowercased()
-                .map { ch -> Character in
-                    if ch.isASCII && (ch.isLetter || ch.isNumber || ch == "-" || ch == "_") { return ch }
-                    return "-"
-                }
-            let cleaned = String(rawName).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
-            let name = cleaned.isEmpty ? "node" : String(cleaned.prefix(32))
-            let skip = (fields["skip-cert-verify"] ?? fields["skip_cert_verify"] ?? "").lowercased() == "true"
-            return ClashParsedNode(
-                name: name,
-                type: type,
-                host: host,
-                port: port,
-                username: fields["username"] ?? "",
-                password: fields["password"] ?? "",
-                tls: tls,
-                skipCertVerify: skip
-            )
-        }
-
-        for rawLine in lines {
-            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
-            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
-            if !rawLine.hasPrefix(" ") && !rawLine.hasPrefix("\t") && !rawLine.hasPrefix("-") {
-                if trimmed.hasPrefix("proxies:") {
-                    inProxies = true
-                    continue
-                }
-                if inProxies && startedNode {
-                    if let parsed = commitIfValid() { return parsed }
-                    break
-                }
-            }
-            guard inProxies else { continue }
-
-            var line = trimmed
-            if line.hasPrefix("-") {
-                if startedNode, let parsed = commitIfValid() {
-                    return parsed
-                }
-                startedNode = true
-                fields.removeAll()
-                line = String(line.dropFirst()).trimmingCharacters(in: .whitespaces)
-                // Handle inline JSON-like Clash format: `- { name: cc, type: http, ... }`
-                if line.hasPrefix("{") && line.hasSuffix("}") {
-                    let inner = String(line.dropFirst().dropLast())
-                    for item in inner.split(separator: ",") {
-                        if let colon = item.firstIndex(of: ":") {
-                            let k = item[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
-                            let v = stripYAMLQuotes(String(item[item.index(after: colon)...]))
-                            fields[k] = v
-                        }
-                    }
-                    if let parsed = commitIfValid() { return parsed }
-                    continue
-                }
-            }
-            guard let colon = line.firstIndex(of: ":") else { continue }
-            let key = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
-            let value = stripYAMLQuotes(String(line[line.index(after: colon)...]))
-            if !key.isEmpty && !value.isEmpty {
-                startedNode = true
-                fields[key] = value
-            }
-        }
-        return commitIfValid()
-    }
-
-    private static func stripYAMLQuotes(_ raw: String) -> String {
-        var s = raw.trimmingCharacters(in: .whitespaces)
-        if let commentIdx = s.range(of: " #") {
-            s = String(s[..<commentIdx.lowerBound]).trimmingCharacters(in: .whitespaces)
-        }
-        if (s.hasPrefix("\"") && s.hasSuffix("\"")) || (s.hasPrefix("'") && s.hasSuffix("'")) {
-            if s.count >= 2 {
-                s = String(s.dropFirst().dropLast())
-            }
-        }
-        return s
-    }
-}
-
 struct NamedUpstreamsView: View {
     @EnvironmentObject private var model: AppModel
     @State private var editorDraft: NamedUpstreamDraft?
+    @State private var groupDraft: UpstreamGroupDraft?
     @State private var testingNames: Set<String> = []
     @State private var testResults: [String: UpstreamTestResult] = [:]
-    @State private var deleteError: String?
+    @State private var actionError: String?
+
+    private var primaryProxyLabel: String {
+        model.status?.proxy ?? "\(model.proxyType) \(model.proxyHost):\(model.proxyPort)"
+    }
+
+    private var groupedMemberNames: Set<String> {
+        Set(model.upstreamGroups.flatMap(\.members))
+    }
+
+    private var ungroupedUpstreams: [NamedUpstreamStatus] {
+        model.namedUpstreams.filter { !groupedMemberNames.contains($0.name) }
+    }
+
+    private func ruleCount(for action: String) -> Int {
+        (model.status?.routing ?? []).filter { $0.action == action }.count
+    }
+
+    private func groupsContaining(_ upstreamName: String) -> [UpstreamGroupStatus] {
+        model.upstreamGroups.filter { $0.members.contains(upstreamName) }
+    }
+
+    private func node(named name: String) -> NamedUpstreamStatus? {
+        model.namedUpstreams.first { $0.name == name }
+    }
 
     var body: some View {
         ScrollView(.vertical) {
-            VStack(alignment: .leading, spacing: 16) {
-                chainArchitectureBanner
-                if let deleteError {
-                    Label(deleteError, systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption)
-                        .foregroundStyle(Theme.coral)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(Theme.coral.opacity(0.1))
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
+            VStack(alignment: .leading, spacing: 14) {
+                Panel(padding: 16, accent: Theme.blue) { headerToolbar }
+
+                if let actionError {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(Theme.coral)
+                        Text(actionError)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.coral)
+                        Spacer()
+                        Button {
+                            self.actionError = nil
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(Theme.muted)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(Theme.coral.opacity(0.08))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.coral.opacity(0.25), lineWidth: 0.7))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
                 }
+
                 if model.namedUpstreams.isEmpty {
                     emptyStateCard
                 } else {
-                    VStack(spacing: 12) {
-                        ForEach(model.namedUpstreams) { upstream in
-                            upstreamCard(upstream)
-                        }
+                    ForEach(model.upstreamGroups) { group in
+                        groupPanel(group)
+                    }
+
+                    if !ungroupedUpstreams.isEmpty {
+                        ungroupedNodesPanel
                     }
                 }
             }
@@ -150,222 +78,625 @@ struct NamedUpstreamsView: View {
         .sheet(item: $editorDraft) { draft in
             NamedUpstreamEditorSheet(
                 draft: draft,
-                existingNames: Set(model.namedUpstreams.map(\.name)),
+                existingNames: Set(model.namedUpstreams.map(\.name) + model.upstreamGroups.map(\.name)),
+                primaryProxyLabel: primaryProxyLabel,
                 onSave: { input, originalName in
                     await saveUpstream(input, replacing: originalName)
                 }
             )
             .environmentObject(model)
         }
+        .sheet(item: $groupDraft) { draft in
+            UpstreamGroupEditorSheet(
+                draft: draft,
+                existingNames: Set(model.namedUpstreams.map(\.name) + model.upstreamGroups.map(\.name)),
+                primaryProxyLabel: primaryProxyLabel,
+                onSave: { input, originalName, migrateFromMembers in
+                    await saveGroup(input, replacing: originalName, migrateFromMembers: migrateFromMembers)
+                }
+            )
+            .environmentObject(model)
+        }
     }
 
-    private var chainArchitectureBanner: some View {
-        Panel(padding: 16, accent: Theme.cyan) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .top, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 7) {
-                            Image(systemName: "arrow.triangle.branch")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(Theme.cyan)
-                            Text("链式与扩展出口节点")
-                                .font(.system(size: 14.5, weight: .semibold))
-                        }
-                        Text("普通流量走主代理（大带宽看视频），AI 等敏感域名可按规则再跳一层走自建干净落地节点；若链式节点不可用，会自动降级回主代理兜底，局域网与本机一次生效。")
-                            .font(.system(size: 12))
-                            .foregroundStyle(Theme.muted)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer(minLength: 12)
-                    Button {
-                        deleteError = nil
-                        editorDraft = NamedUpstreamDraft.newChain()
-                    } label: {
-                        Label("添加节点", systemImage: "plus")
-                    }
-                    .buttonStyle(ActionButtonStyle(tint: Theme.cyan))
-                }
+    // MARK: - Endpoint summary
 
-                HStack(spacing: 8) {
-                    flowPill("设备 / 本机", tint: Theme.muted)
-                    Image(systemName: "arrow.right").font(.system(size: 10)).foregroundStyle(Theme.muted)
-                    flowPill("主代理 · \(model.status?.proxy ?? "\(model.proxyType) \(model.proxyHost):\(model.proxyPort)")", tint: Theme.cyan)
-                    Image(systemName: "arrow.right").font(.system(size: 10)).foregroundStyle(Theme.muted)
-                    flowPill("链式落地节点（如 cc）", tint: Theme.yellow)
-                    Image(systemName: "arrow.right").font(.system(size: 10)).foregroundStyle(Theme.muted)
-                    flowPill("AI 目标站点", tint: Theme.lime)
+    private var headerToolbar: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "network").font(.system(size: 24)).foregroundStyle(Theme.cyan)
+                .frame(width: 48, height: 48).background(Theme.soft, in: RoundedRectangle(cornerRadius: 12))
+            VStack(alignment: .leading, spacing: 5) {
+                Text("前置主代理").font(.caption).foregroundStyle(Theme.muted)
+                Text(primaryProxyLabel).font(.system(size: 15, weight: .semibold, design: .monospaced))
+                    .lineLimit(1).truncationMode(.middle).help(primaryProxyLabel).textSelection(.enabled)
+            }
+            Image(systemName: "arrow.right").foregroundStyle(Theme.muted).padding(.horizontal, 8)
+            Label("\(model.namedUpstreams.count) 个节点", systemImage: "server.rack").foregroundStyle(Theme.blue)
+            Label("\(model.upstreamGroups.count) 个组", systemImage: "square.stack.3d.up").foregroundStyle(Theme.upload)
+            Spacer(minLength: 8)
+
+            Button {
+                actionError = nil
+                groupDraft = UpstreamGroupDraft.newGroup(from: model.namedUpstreams)
+            } label: {
+                Label("新建分组", systemImage: "folder.badge.plus")
+            }
+            .buttonStyle(StudioButtonStyle())
+            .disabled(model.namedUpstreams.isEmpty)
+
+            Button {
+                actionError = nil
+                editorDraft = NamedUpstreamDraft.newChain()
+            } label: {
+                Label("添加节点", systemImage: "plus")
+            }
+            .buttonStyle(StudioButtonStyle(primary: true))
+        }
+    }
+
+    // MARK: - Unified Group Panel (Header + Selectable Member Rows)
+
+    private func groupPanel(_ group: UpstreamGroupStatus) -> some View {
+        let refCount = ruleCount(for: group.actionValue)
+        let activeName = group.active ?? group.members.first ?? ""
+        let anyTesting = group.members.contains { testingNames.contains($0) }
+
+        return Panel(padding: 0) {
+            VStack(alignment: .leading, spacing: 0) {
+                // Group Header Bar
+                HStack(spacing: 12) {
+                    Circle()
+                        .fill(group.enabled ? Theme.lime : Theme.muted.opacity(0.6))
+                        .frame(width: 7, height: 7)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 8) {
+                            Text(group.name)
+                                .font(.system(size: 14.5, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(group.enabled ? Theme.text : Theme.muted)
+                            Text("节点组")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(Theme.muted)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(Theme.panelRaised)
+                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                            Text("\(refCount) 条规则")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(refCount > 0 ? Theme.cyan : Theme.muted)
+                        }
+                        Text(group.enabled
+                             ? (activeName.isEmpty ? "暂无可用成员 · 回退主代理" : "当前生效：\(activeName) · 点击下方节点可随时切换")
+                             : "已关闭链式落地 · 关联规则主动降级走主代理（\(primaryProxyLabel)）")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(group.enabled ? Theme.muted : Theme.yellow.opacity(0.9))
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 8)
+
+                    if !group.members.isEmpty {
+                        Button {
+                            for memberName in group.members {
+                                if let u = node(named: memberName), !testingNames.contains(u.name) {
+                                    runTest(for: u)
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                if anyTesting {
+                                    ProgressView().controlSize(.mini)
+                                } else {
+                                    Image(systemName: "bolt.horizontal")
+                                        .font(.system(size: 11))
+                                }
+                                Text(anyTesting ? "测速中" : "全部测速")
+                            }
+                        }
+                        .buttonStyle(CompactGhostButtonStyle())
+                        .disabled(anyTesting)
+                    }
+
+                    if refCount > 0 {
+                        ruleMigrationMenu(
+                            sourceAction: group.actionValue,
+                            sourceLabel: group.name,
+                            refCount: refCount,
+                            allowCreateGroup: false
+                        )
+                    }
+
+                    Menu {
+                        Button {
+                            actionError = nil
+                            groupDraft = UpstreamGroupDraft(from: group)
+                        } label: {
+                            Label("编辑分组与成员", systemImage: "pencil")
+                        }
+                        if refCount > 0 {
+                            Divider()
+                            Button {
+                                actionError = nil
+                                Task {
+                                    _ = await model.switchRoutingRules(
+                                        from: group.actionValue,
+                                        to: "proxy",
+                                        label: "已将 \(refCount) 条规则切换回主代理"
+                                    )
+                                }
+                            } label: {
+                                Label("将 \(refCount) 条规则切换回主代理", systemImage: "arrow.uturn.backward")
+                            }
+                        }
+                        Divider()
+                        Button(role: .destructive) {
+                            deleteGroup(group, refCount: refCount)
+                        } label: {
+                            Label("删除分组", systemImage: "trash")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(Theme.muted)
+                            .frame(width: 28, height: 28)
+                            .background(Theme.panelRaised.opacity(0.55))
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("编辑或删除节点组")
+
+                    Toggle("", isOn: Binding(
+                        get: { group.enabled },
+                        set: { next in
+                            actionError = nil
+                            Task { _ = await model.setUpstreamGroupEnabled(group: group.name, enabled: next) }
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .disabled(model.isBusy)
+                    .help(group.enabled ? "关闭后该组链式节点不生效，直接主动降级走主代理" : "开启后恢复走当前选中的链式节点")
                 }
-                .padding(.top, 2)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 13)
+                .background(Theme.panelRaised.opacity(0.28))
+
+                // Member Node Rows
+                if group.members.isEmpty {
+                    Text("组内暂无节点，点击右上角「··· → 编辑分组与成员」添加节点。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.muted)
+                        .padding(16)
+                } else {
+                    ForEach(Array(group.members.enumerated()), id: \.element) { idx, memberName in
+                        Divider().overlay(Theme.border.opacity(0.55))
+                        if let u = node(named: memberName) {
+                            let isSelected = activeName == memberName
+                            nodeRow(
+                                u,
+                                groupContext: (group: group, isSelected: isSelected),
+                                isLast: idx == group.members.count - 1
+                            )
+                        }
+                    }
+                }
             }
         }
     }
 
-    private func flowPill(_ text: String, tint: Color) -> some View {
-        Text(text)
-            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-            .foregroundStyle(tint == Theme.muted ? Theme.text.opacity(0.85) : tint)
-            .lineLimit(1)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3.5)
-            .background(tint.opacity(0.11))
-            .overlay(Capsule().stroke(tint.opacity(0.3), lineWidth: 0.6))
-            .clipShape(Capsule())
+    // MARK: - Ungrouped Nodes Panel (Only shown when standalone nodes exist)
+
+    private var ungroupedNodesPanel: some View {
+        Panel(padding: 0) {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 10) {
+                    Text(model.upstreamGroups.isEmpty ? "扩展 / 链式节点" : "未分组节点")
+                        .font(.system(size: 13.5, weight: .semibold))
+                    Text("\(ungroupedUpstreams.count) 个")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.muted)
+                    Spacer()
+                    if model.upstreamGroups.isEmpty && ungroupedUpstreams.count >= 2 {
+                        Button("合并到节点组…") {
+                            actionError = nil
+                            groupDraft = UpstreamGroupDraft.newGroup(from: model.namedUpstreams)
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(Theme.cyan)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 11)
+                .background(Theme.panelRaised.opacity(0.22))
+
+                ForEach(Array(ungroupedUpstreams.enumerated()), id: \.element.id) { idx, u in
+                    Divider().overlay(Theme.border.opacity(0.55))
+                    nodeRow(u, groupContext: nil, isLast: idx == ungroupedUpstreams.count - 1)
+                }
+            }
+        }
     }
 
+    // MARK: - Sleek Unified Node Row
+
+    private func nodeRow(
+        _ u: NamedUpstreamStatus,
+        groupContext: (group: UpstreamGroupStatus, isSelected: Bool)?,
+        isLast: Bool
+    ) -> some View {
+        let directRefs = ruleCount(for: u.actionValue)
+        let isTesting = testingNames.contains(u.name)
+        let result = testResults[u.name]
+        let isSelectedActive = (groupContext?.isSelected == true) && (groupContext?.group.enabled == true)
+        let isSelectedPaused = (groupContext?.isSelected == true) && (groupContext?.group.enabled == false)
+
+        let metaParts: [String] = {
+            var parts: [String] = []
+            parts.append(u.isChained ? "经主代理" : "直连节点")
+            if let user = u.username, !user.isEmpty {
+                parts.append("认证 \(user)")
+            }
+            if u.tls && u.skipCertVerify {
+                parts.append("跳过证书校验")
+            }
+            if directRefs > 0 {
+                parts.append("直指规则 \(directRefs) 条")
+            }
+            return parts
+        }()
+
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 12) {
+                let nodeLabel = HStack(spacing: 12) {
+                        if let ctx = groupContext {
+                            Image(systemName: ctx.isSelected
+                                  ? (ctx.group.enabled ? "checkmark.circle.fill" : "circle.inset.filled")
+                                  : "circle")
+                                .font(.system(size: 15))
+                                .foregroundStyle(
+                                    isSelectedActive ? Theme.cyan :
+                                    isSelectedPaused ? Theme.muted : Theme.muted.opacity(0.45)
+                                )
+                                .frame(width: 18)
+                        }
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 8) {
+                                Text(u.name)
+                                    .font(.system(size: 13.5, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(isSelectedActive ? Theme.text : Theme.text.opacity(groupContext?.group.enabled == false ? 0.65 : 0.92))
+
+                                Text(u.protocolLabel)
+                                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(Theme.muted)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1.5)
+                                    .background(Theme.panelRaised.opacity(0.9))
+                                    .clipShape(RoundedRectangle(cornerRadius: 4))
+
+                                Text("\(u.host):\(String(u.port))")
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .foregroundStyle(Theme.muted)
+                                    .lineLimit(1)
+                            }
+
+                            Text(metaParts.joined(separator: "  ·  "))
+                                .font(.system(size: 11))
+                                .foregroundStyle(Theme.muted.opacity(0.75))
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 8)
+                    }
+                    .contentShape(Rectangle())
+                if let ctx = groupContext {
+                    Button {
+                        guard !ctx.isSelected else { return }
+                        actionError = nil
+                        Task { _ = await model.selectUpstreamGroupActive(group: ctx.group.name, member: u.name) }
+                    } label: { nodeLabel }
+                    .buttonStyle(.plain)
+                    .disabled(model.isBusy)
+                    .help(ctx.isSelected ? "当前已选中此节点" : "点击切换分组「\(ctx.group.name)」的生效节点为 \(u.name)")
+                } else {
+                    nodeLabel
+                }
+
+                // Right-side Inline Controls (uniform 28pt height)
+                if directRefs > 0 {
+                    ruleMigrationMenu(
+                        sourceAction: u.actionValue,
+                        sourceLabel: u.name,
+                        refCount: directRefs,
+                        allowCreateGroup: true,
+                        seedNodeName: u.name
+                    )
+                }
+
+                // Latency / Test Button
+                Button {
+                    runTest(for: u)
+                } label: {
+                    HStack(spacing: 5) {
+                        if isTesting {
+                            ProgressView().controlSize(.mini)
+                            Text("测试中")
+                                .foregroundStyle(Theme.cyan)
+                        } else if let result {
+                            if result.ok, let ms = result.latencyMS {
+                                Circle().fill(Theme.lime).frame(width: 5.5, height: 5.5)
+                                Text("\(ms) ms")
+                                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(Theme.lime)
+                            } else {
+                                Circle().fill(Theme.coral).frame(width: 5.5, height: 5.5)
+                                Text("失败 · 重测")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(Theme.coral)
+                            }
+                        } else {
+                            Image(systemName: "bolt.horizontal")
+                                .font(.system(size: 11))
+                            Text("测速")
+                        }
+                    }
+                }
+                .buttonStyle(CompactGhostButtonStyle())
+                .disabled(isTesting)
+                .help(u.isChained ? "通过前置主代理（\(primaryProxyLabel)）测试连通性与落地 IP" : "本机直连测试连通性与落地 IP")
+
+                Button {
+                    actionError = nil
+                    editorDraft = NamedUpstreamDraft(from: u)
+                } label: {
+                    Image(systemName: "pencil")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(Theme.muted)
+                        .frame(width: 28, height: 28)
+                        .background(Theme.panelRaised.opacity(0.55))
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
+                .help("编辑节点")
+
+                Button {
+                    deleteUpstream(u, refCount: directRefs, memberGroups: groupsContaining(u.name))
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(Theme.muted.opacity(0.85))
+                        .frame(width: 28, height: 28)
+                        .background(Theme.panelRaised.opacity(0.55))
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
+                .disabled(model.isBusy)
+                .help("删除节点")
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+
+            // Quiet 1-line Test Telemetry Strip (no chunky alert box)
+            if isTesting {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.turn.down.right")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(Theme.muted.opacity(0.7))
+                    Text(u.isChained
+                         ? "正在经前置主代理（\(primaryProxyLabel)）探测连通性与落地出口 IP…"
+                         : "正在直连探测连通性与落地出口 IP…")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.cyan.opacity(0.9))
+                }
+                .padding(.leading, groupContext == nil ? 16 : 46)
+                .padding(.trailing, 16)
+                .padding(.bottom, 10)
+            } else if let result {
+                quietTestResultLine(result, upstream: u, indented: groupContext != nil)
+            }
+        }
+        .background(isSelectedActive ? Theme.cyan.opacity(0.055) : Color.clear)
+        .overlay(alignment: .leading) {
+            if isSelectedActive {
+                Rectangle()
+                    .fill(Theme.cyan)
+                    .frame(width: 2.5)
+            }
+        }
+    }
+
+    private func quietTestResultLine(_ result: UpstreamTestResult, upstream: NamedUpstreamStatus, indented: Bool) -> some View {
+        let viaText = result.via == "proxy"
+            ? "经 \(result.viaEndpoint?.nonEmpty ?? primaryProxyLabel)"
+            : "直连"
+        let showSocksTLSHint = !result.ok
+            && upstream.type == "socks5"
+            && upstream.tls
+            && ((result.error ?? "").localizedCaseInsensitiveContains("tls"))
+
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.turn.down.right")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(Theme.muted.opacity(0.65))
+                if result.ok {
+                    if let id = result.egressIdentity {
+                        let region = [id.countryCode, id.city].compactMap { $0?.nonEmpty }.joined(separator: " ")
+                        let isp = id.isp?.nonEmpty.map { " · \($0)" } ?? ""
+                        Text("\(viaText)  ·  落地 IP \(id.ip)\(region.isEmpty ? "" : " · \(region)")\(isp)")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(Theme.muted)
+                            .textSelection(.enabled)
+                            .lineLimit(1)
+                    } else {
+                        Text("\(viaText)  ·  连通正常")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(Theme.muted)
+                    }
+                } else {
+                    Text(result.error ?? "连接失败")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.coral.opacity(0.9))
+                        .textSelection(.enabled)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 0)
+            }
+            if showSocksTLSHint {
+                Text("提示：多数 SOCKS5 节点为明文协议，请点编辑关闭 TLS 后重测。")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Theme.yellow.opacity(0.9))
+                    .padding(.leading, 16)
+            }
+        }
+        .padding(.leading, indented ? 46 : 16)
+        .padding(.trailing, 16)
+        .padding(.bottom, 10)
+    }
+
+    // MARK: - Rule Migration Menu (Clean Uniform Height)
+
+    @ViewBuilder
+    private func ruleMigrationMenu(
+        sourceAction: String,
+        sourceLabel: String,
+        refCount: Int,
+        allowCreateGroup: Bool,
+        seedNodeName: String? = nil
+    ) -> some View {
+        let otherGroups = model.upstreamGroups.filter { $0.actionValue != sourceAction }
+        let otherNodes = model.namedUpstreams.filter { $0.actionValue != sourceAction }
+        Menu {
+            Section("切换全部 \(refCount) 条规则（原位替换，无重复）") {
+                ForEach(otherGroups) { grp in
+                    Button("切换到节点组：\(grp.name)") {
+                        actionError = nil
+                        Task {
+                            _ = await model.switchRoutingRules(
+                                from: sourceAction,
+                                to: grp.actionValue,
+                                label: "已将 \(refCount) 条规则从「\(sourceLabel)」切换到组「\(grp.name)」"
+                            )
+                        }
+                    }
+                }
+                ForEach(otherNodes) { node in
+                    Button("切换到节点：\(node.name)") {
+                        actionError = nil
+                        Task {
+                            _ = await model.switchRoutingRules(
+                                from: sourceAction,
+                                to: node.actionValue,
+                                label: "已将 \(refCount) 条规则从「\(sourceLabel)」切换到「\(node.name)」"
+                            )
+                        }
+                    }
+                }
+                Button("切换回主代理（PROXY）") {
+                    actionError = nil
+                    Task {
+                        _ = await model.switchRoutingRules(
+                            from: sourceAction,
+                            to: "proxy",
+                            label: "已将 \(refCount) 条规则从「\(sourceLabel)」切换回主代理"
+                        )
+                    }
+                }
+            }
+
+            if !otherGroups.isEmpty || !otherNodes.isEmpty {
+                Divider()
+                Section("拷贝 \(refCount) 条规则副本（保留原规则）") {
+                    ForEach(otherGroups) { grp in
+                        Button("拷贝到节点组：\(grp.name)") {
+                            actionError = nil
+                            Task {
+                                _ = await model.copyRoutingRules(
+                                    from: sourceAction,
+                                    to: grp.actionValue,
+                                    label: "已将「\(sourceLabel)」的规则拷贝到组「\(grp.name)」"
+                                )
+                            }
+                        }
+                    }
+                    ForEach(otherNodes) { node in
+                        Button("拷贝到节点：\(node.name)") {
+                            actionError = nil
+                            Task {
+                                _ = await model.copyRoutingRules(
+                                    from: sourceAction,
+                                    to: node.actionValue,
+                                    label: "已将「\(sourceLabel)」的规则拷贝到「\(node.name)」"
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if allowCreateGroup, let seedNodeName {
+                Divider()
+                Button {
+                    actionError = nil
+                    groupDraft = UpstreamGroupDraft.newGroup(from: model.namedUpstreams, preferredActive: seedNodeName)
+                } label: {
+                    Label("用这 \(refCount) 条规则新建节点组…", systemImage: "folder.badge.plus")
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "arrow.left.arrow.right")
+                    .font(.system(size: 10.5))
+                Text("迁移规则")
+                    .font(.system(size: 11.5, weight: .medium))
+            }
+            .foregroundStyle(Theme.text.opacity(0.9))
+            .padding(.horizontal, 9)
+            .frame(height: 28)
+            .background(Theme.panelRaised.opacity(0.55))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Theme.border.opacity(0.75), lineWidth: 0.7))
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .disabled(model.isBusy)
+        .help("将此出口引用的 \(refCount) 条规则一键切换或拷贝到其他节点/分组")
+    }
+
+    // MARK: - Empty State
+
     private var emptyStateCard: some View {
-        Panel(padding: 24) {
+        Panel(padding: 28) {
             VStack(spacing: 12) {
-                Image(systemName: "point.topleft.down.to.point.bottomright.curvepath")
-                    .font(.system(size: 28))
+                Image(systemName: "arrow.triangle.branch")
+                    .font(.system(size: 26))
                     .foregroundStyle(Theme.cyan.opacity(0.85))
-                Text("还没有配置扩展 / 链式出口节点")
+                Text("还没有配置链式出口节点")
                     .font(.system(size: 14, weight: .semibold))
-                Text("支持 HTTP / HTTPS(TLS) / SOCKS5 节点，可直接粘贴 Clash YAML 节点配置一键导入，并在「分流规则」里把 AI 域名指向该节点。")
+                Text("支持 HTTP / HTTPS(TLS) / SOCKS5 落地节点与 Clash YAML 一键导入；多个节点可归入节点组统一管理规则。")
                     .font(.system(size: 12))
                     .foregroundStyle(Theme.muted)
                     .multilineTextAlignment(.center)
-                    .frame(maxWidth: 460)
+                    .frame(maxWidth: 440)
                 Button {
-                    deleteError = nil
+                    actionError = nil
                     editorDraft = NamedUpstreamDraft.newChain()
                 } label: {
                     Label("添加第一个链式节点", systemImage: "plus")
                 }
-                .buttonStyle(ActionButtonStyle(tint: Theme.cyan))
+                .buttonStyle(StudioButtonStyle(primary: true))
+                .padding(.top, 2)
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 10)
+            .padding(.vertical, 8)
         }
     }
 
-    private func upstreamCard(_ u: NamedUpstreamStatus) -> some View {
-        let refCount = (model.status?.routing ?? []).filter { $0.action == u.actionValue }.count
-        let isTesting = testingNames.contains(u.name)
-        let result = testResults[u.name]
-
-        return Panel(padding: 16, accent: u.isChained ? Theme.yellow : Theme.cyan) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 10) {
-                    Text(u.name)
-                        .font(.system(size: 14, weight: .bold, design: .monospaced))
-                        .foregroundStyle(u.isChained ? Theme.yellow : Theme.cyan)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 3)
-                        .background((u.isChained ? Theme.yellow : Theme.cyan).opacity(0.13))
-                        .clipShape(Capsule())
-
-                    Text(u.protocolLabel)
-                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(Theme.text.opacity(0.9))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2.5)
-                        .background(Theme.panelRaised)
-                        .clipShape(Capsule())
-
-                    Text("\(u.host):\(String(u.port))")
-                        .font(.system(size: 12, weight: .medium, design: .monospaced))
-                        .textSelection(.enabled)
-                        .lineLimit(1)
-
-                    Spacer(minLength: 8)
-
-                    Button {
-                        runTest(for: u)
-                    } label: {
-                        HStack(spacing: 5) {
-                            if isTesting {
-                                ProgressView().controlSize(.mini)
-                            } else {
-                                Image(systemName: "bolt.horizontal.circle")
-                            }
-                            Text(isTesting ? "测试中…" : "测试连通")
-                        }
-                    }
-                    .buttonStyle(StudioButtonStyle())
-                    .disabled(isTesting)
-
-                    Button("编辑") {
-                        deleteError = nil
-                        editorDraft = NamedUpstreamDraft(from: u)
-                    }
-                    .buttonStyle(StudioButtonStyle())
-
-                    Button {
-                        deleteUpstream(u, refCount: refCount)
-                    } label: {
-                        Image(systemName: "trash")
-                            .foregroundStyle(Theme.coral)
-                    }
-                    .buttonStyle(StudioButtonStyle())
-                    .disabled(model.isBusy)
-                    .help(refCount > 0 ? "有 \(refCount) 条规则正在使用此节点" : "删除节点")
-                }
-
-                HStack(spacing: 10) {
-                    badge(
-                        icon: u.isChained ? "link" : "arrow.up.right",
-                        text: u.isChained ? "链式转发 · 先经主代理再连此节点" : "直连此节点",
-                        tint: u.isChained ? Theme.yellow : Theme.lime
-                    )
-                    if let user = u.username, !user.isEmpty {
-                        badge(icon: "person.badge.key", text: "认证：\(user)\(u.passwordSet ? " · 已存密码" : "")", tint: Theme.muted)
-                    }
-                    if u.tls && u.skipCertVerify {
-                        badge(icon: "checkmark.shield", text: "跳过证书校验", tint: Theme.muted)
-                    }
-                    badge(icon: "list.bullet", text: "规则引用：\(refCount) 条", tint: refCount > 0 ? Theme.cyan : Theme.muted)
-                    Spacer()
-                }
-
-                if let result {
-                    upstreamTestResultBar(result)
-                }
-            }
-        }
-    }
-
-    private func badge(icon: String, text: String, tint: Color) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: icon).font(.system(size: 10))
-            Text(text).font(.system(size: 11))
-        }
-        .foregroundStyle(tint == Theme.muted ? Theme.muted : tint)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
-        .background(tint == Theme.muted ? Theme.panelRaised.opacity(0.6) : tint.opacity(0.11))
-        .clipShape(Capsule())
-    }
-
-    private func upstreamTestResultBar(_ result: UpstreamTestResult) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: result.ok ? "checkmark.circle.fill" : "xmark.circle.fill")
-                .foregroundStyle(result.ok ? Theme.lime : Theme.coral)
-            if result.ok {
-                let latency = result.latencyMS.map { "\($0) ms" } ?? "--"
-                if let id = result.egressIdentity {
-                    let region = [id.countryCode, id.city].compactMap { $0?.nonEmpty }.joined(separator: " · ")
-                    Text("连通正常（\(latency)） · 落地出口 IP：\(id.ip)\(region.isEmpty ? "" : " · \(region)")\(id.isp?.nonEmpty.map { " · \($0)" } ?? "")")
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundStyle(Theme.lime)
-                        .textSelection(.enabled)
-                } else {
-                    Text("连通正常（\(latency)）")
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundStyle(Theme.lime)
-                }
-            } else {
-                Text("连接失败：\(result.error ?? "未知错误")")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Theme.coral)
-                    .textSelection(.enabled)
-            }
-            Spacer()
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background((result.ok ? Theme.lime : Theme.coral).opacity(0.09))
-        .clipShape(RoundedRectangle(cornerRadius: 7))
-    }
+    // MARK: - Actions
 
     private func runTest(for upstream: NamedUpstreamStatus) {
         testingNames.insert(upstream.name)
@@ -387,345 +718,67 @@ struct NamedUpstreamsView: View {
         return ok ? nil : (model.errorMessage ?? "保存节点失败")
     }
 
-    private func deleteUpstream(_ target: NamedUpstreamStatus, refCount: Int) {
-        if refCount > 0 {
-            deleteError = "节点「\(target.name)」正被 \(refCount) 条分流规则引用，请先在「分流规则」里修改或删除对应规则后再移除。"
+    private func saveGroup(_ input: UpstreamGroupInput, replacing originalName: String?, migrateFromMembers: [String]) async -> String? {
+        var list = model.upstreamGroups.map { $0.toInput() }
+        if let originalName, let idx = list.firstIndex(where: { $0.name == originalName }) {
+            list[idx] = input
+        } else {
+            list.append(input)
+        }
+        let ok = await model.saveUpstreamGroups(list)
+        guard ok else {
+            return model.errorMessage ?? "保存节点组失败"
+        }
+        for member in migrateFromMembers {
+            let fromAction = "proxy:\(member)"
+            if ruleCount(for: fromAction) > 0 {
+                _ = await model.switchRoutingRules(
+                    from: fromAction,
+                    to: "proxy:\(input.name)",
+                    label: "已将节点「\(member)」的规则迁移到节点组「\(input.name)」"
+                )
+            }
+        }
+        return nil
+    }
+
+    private func deleteUpstream(_ target: NamedUpstreamStatus, refCount: Int, memberGroups: [UpstreamGroupStatus]) {
+        if !memberGroups.isEmpty {
+            let names = memberGroups.map(\.name).joined(separator: "、")
+            actionError = "节点「\(target.name)」正属于节点组「\(names)」，请先在对应分组中移除该成员后再删除。"
             return
         }
-        deleteError = nil
+        if refCount > 0 {
+            actionError = "节点「\(target.name)」正被 \(refCount) 条分流规则引用，请先将规则切换到其他节点/分组或主代理后再删除。"
+            return
+        }
+        actionError = nil
         let remaining = model.namedUpstreams.filter { $0.name != target.name }.map { $0.toInput() }
         Task { _ = await model.saveUpstreams(remaining) }
     }
-}
 
-struct NamedUpstreamDraft: Identifiable {
-    let id = UUID()
-    let originalName: String?
-    var name: String
-    var type: String
-    var host: String
-    var port: String
-    var username: String
-    var password: String
-    var passwordSet: Bool
-    var tls: Bool
-    var skipCertVerify: Bool
-    var via: String
-
-    static func newChain() -> NamedUpstreamDraft {
-        NamedUpstreamDraft(
-            originalName: nil,
-            name: "",
-            type: "http",
-            host: "",
-            port: "4443",
-            username: "",
-            password: "",
-            passwordSet: false,
-            tls: true,
-            skipCertVerify: false,
-            via: "proxy"
-        )
-    }
-
-    init(originalName: String?, name: String, type: String, host: String, port: String, username: String, password: String, passwordSet: Bool, tls: Bool, skipCertVerify: Bool, via: String) {
-        self.originalName = originalName
-        self.name = name
-        self.type = type
-        self.host = host
-        self.port = port
-        self.username = username
-        self.password = password
-        self.passwordSet = passwordSet
-        self.tls = tls
-        self.skipCertVerify = skipCertVerify
-        self.via = via
-    }
-
-    init(from status: NamedUpstreamStatus) {
-        self.originalName = status.name
-        self.name = status.name
-        self.type = status.type
-        self.host = status.host
-        self.port = String(status.port)
-        self.username = status.username ?? ""
-        self.password = ""
-        self.passwordSet = status.passwordSet
-        self.tls = status.tls
-        self.skipCertVerify = status.skipCertVerify
-        self.via = status.via
+    private func deleteGroup(_ target: UpstreamGroupStatus, refCount: Int) {
+        if refCount > 0 {
+            actionError = "节点组「\(target.name)」正被 \(refCount) 条分流规则引用，请先通过「迁移规则」将规则切换后再删除。"
+            return
+        }
+        actionError = nil
+        let remaining = model.upstreamGroups.filter { $0.name != target.name }.map { $0.toInput() }
+        Task { _ = await model.saveUpstreamGroups(remaining) }
     }
 }
 
-private struct NamedUpstreamEditorSheet: View {
-    @EnvironmentObject private var model: AppModel
-    @Environment(\.dismiss) private var dismiss
-    @State var draft: NamedUpstreamDraft
-    let existingNames: Set<String>
-    let onSave: (NamedUpstreamInput, String?) async -> String?
-
-    @State private var showYAMLImporter = false
-    @State private var yamlSnippet = ""
-    @State private var importNote: String?
-    @State private var isTesting = false
-    @State private var testResult: UpstreamTestResult?
-    @State private var isSaving = false
-    @State private var errorText: String?
-
-    private var normalizedName: String {
-        draft.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    }
-
-    private func buildInput() -> NamedUpstreamInput? {
-        guard let portNum = Int(draft.port.trimmingCharacters(in: .whitespaces)), (1...65535).contains(portNum) else {
-            return nil
-        }
-        let host = draft.host.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !host.isEmpty, !normalizedName.isEmpty else { return nil }
-        return NamedUpstreamInput(
-            name: normalizedName,
-            type: draft.type,
-            host: host,
-            port: portNum,
-            username: draft.username.trimmingCharacters(in: .whitespacesAndNewlines),
-            password: draft.password,
-            keepPassword: draft.password.isEmpty && draft.passwordSet,
-            tls: draft.tls,
-            skipCertVerify: draft.tls && draft.skipCertVerify,
-            via: draft.via
-        )
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(draft.originalName == nil ? "添加链式 / 扩展出口节点" : "编辑节点：\(draft.originalName!)")
-                        .font(.title3.weight(.semibold))
-                    Text("配置完成后，可在「分流规则」里为指定域名选择此出口。")
-                        .font(.caption)
-                        .foregroundStyle(Theme.muted)
-                }
-                Spacer()
-                Button(showYAMLImporter ? "收起 YAML 导入" : "从 Clash YAML 导入") {
-                    withAnimation(.easeInOut(duration: 0.15)) {
-                        showYAMLImporter.toggle()
-                    }
-                }
-                .buttonStyle(StudioButtonStyle())
-            }
-            .padding(18)
-            .background(Theme.panel)
-            Divider().overlay(Theme.border)
-
-            ScrollView(.vertical) {
-                VStack(alignment: .leading, spacing: 14) {
-                    if showYAMLImporter {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("粘贴 Clash / Mihomo 订阅中的 `proxies:` 片段或完整 YAML，自动提取首个 HTTP/HTTPS/SOCKS5 节点：")
-                                .font(.caption)
-                                .foregroundStyle(Theme.muted)
-                            TextEditor(text: $yamlSnippet)
-                                .font(.system(size: 11.5, design: .monospaced))
-                                .frame(height: 110)
-                                .scrollContentBackground(.hidden)
-                                .padding(8)
-                                .background(Theme.panel)
-                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.border, lineWidth: 0.8))
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                            HStack {
-                                if let importNote {
-                                    Text(importNote).font(.caption).foregroundStyle(Theme.cyan)
-                                }
-                                Spacer()
-                                Button("解析并填入表单") { parseYAML() }
-                                    .buttonStyle(ActionButtonStyle(tint: Theme.cyan))
-                                    .disabled(yamlSnippet.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                            }
-                        }
-                        .padding(12)
-                        .background(Theme.panelRaised.opacity(0.45))
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                    }
-
-                    Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
-                        GridRow {
-                            fieldLabel("节点代号")
-                            TextField("例如 cc 或 ai-us（仅小写字母/数字/-/_）", text: $draft.name)
-                                .textFieldStyle(.roundedBorder)
-                                .disabled(draft.originalName != nil)
-                        }
-                        GridRow {
-                            fieldLabel("转发方式")
-                            Picker("", selection: $draft.via) {
-                                Text("链式转发：先经主代理再连此节点（推荐）").tag("proxy")
-                                Text("直连此节点：本机直接连接该节点").tag("direct")
-                            }
-                            .labelsHidden()
-                        }
-                        GridRow {
-                            fieldLabel("代理协议")
-                            HStack(spacing: 14) {
-                                Picker("", selection: $draft.type) {
-                                    Text("HTTP / HTTPS").tag("http")
-                                    Text("SOCKS5").tag("socks5")
-                                }
-                                .labelsHidden()
-                                .frame(width: 150)
-                                Toggle("启用 TLS (HTTPS)", isOn: $draft.tls)
-                                if draft.tls {
-                                    Toggle("跳过证书校验", isOn: $draft.skipCertVerify)
-                                }
-                            }
-                        }
-                        GridRow {
-                            fieldLabel("节点地址")
-                            HStack(spacing: 8) {
-                                TextField("域名或 IP，例如 landing.example.com", text: $draft.host)
-                                    .textFieldStyle(.roundedBorder)
-                                TextField("端口", text: $draft.port)
-                                    .textFieldStyle(.roundedBorder)
-                                    .frame(width: 84)
-                            }
-                        }
-                        GridRow {
-                            fieldLabel("认证账密")
-                            HStack(spacing: 8) {
-                                TextField("用户名（可选）", text: $draft.username)
-                                    .textFieldStyle(.roundedBorder)
-                                SecureField(draft.passwordSet ? "已保存密码，留空保持不变" : "密码（可选）", text: $draft.password)
-                                    .textFieldStyle(.roundedBorder)
-                            }
-                        }
-                    }
-
-                    if let testResult {
-                        HStack(spacing: 8) {
-                            Image(systemName: testResult.ok ? "checkmark.circle.fill" : "xmark.circle.fill")
-                                .foregroundStyle(testResult.ok ? Theme.lime : Theme.coral)
-                            if testResult.ok {
-                                let latency = testResult.latencyMS.map { "\($0) ms" } ?? "--"
-                                let ipInfo = testResult.egressIdentity.map { id -> String in
-                                    let region = [id.countryCode, id.city].compactMap { $0?.nonEmpty }.joined(separator: " · ")
-                                    return " · 出口 IP：\(id.ip)\(region.isEmpty ? "" : " (\(region))")"
-                                } ?? ""
-                                Text("连通正常（\(latency)）\(ipInfo)")
-                                    .font(.system(size: 11.5, design: .monospaced))
-                                    .foregroundStyle(Theme.lime)
-                                    .textSelection(.enabled)
-                            } else {
-                                Text("测试失败：\(testResult.error ?? "未知错误")")
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(Theme.coral)
-                                    .textSelection(.enabled)
-                            }
-                        }
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background((testResult.ok ? Theme.lime : Theme.coral).opacity(0.09))
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                    }
-
-                    if let errorText {
-                        Label(errorText, systemImage: "exclamationmark.triangle.fill")
-                            .font(.caption)
-                            .foregroundStyle(Theme.coral)
-                    }
-                }
-                .padding(18)
-            }
-
-            Divider().overlay(Theme.border)
-            HStack(spacing: 10) {
-                Button {
-                    runInlineTest()
-                } label: {
-                    HStack(spacing: 5) {
-                        if isTesting { ProgressView().controlSize(.mini) }
-                        else { Image(systemName: "bolt.horizontal.circle") }
-                        Text(isTesting ? "测试中…" : "测试连通与出口 IP")
-                    }
-                }
-                .buttonStyle(StudioButtonStyle())
-                .disabled(isTesting || buildInput() == nil)
-
-                Spacer()
-
-                Button("取消") { dismiss() }
-                    .buttonStyle(StudioButtonStyle())
-                    .disabled(isSaving)
-
-                Button {
-                    save()
-                } label: {
-                    if isSaving { ProgressView().controlSize(.small).frame(width: 56) }
-                    else { Text("保存节点") }
-                }
-                .buttonStyle(ActionButtonStyle(tint: Theme.cyan))
-                .disabled(isSaving || buildInput() == nil)
-            }
-            .padding(16)
-            .background(Theme.panel)
-        }
-        .frame(width: 600, height: showYAMLImporter ? 540 : 410)
-        .background(Theme.canvasBackground)
-    }
-
-    private func fieldLabel(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(Theme.muted)
-            .frame(width: 64, alignment: .trailing)
-    }
-
-    private func parseYAML() {
-        guard let parsed = ClashNodeYAMLParser.parse(yamlSnippet) else {
-            importNote = "未识别到有效的 HTTP/HTTPS/SOCKS5 节点，请检查 server 与 port 字段。"
-            return
-        }
-        if draft.originalName == nil {
-            draft.name = parsed.name
-        }
-        draft.type = parsed.type
-        draft.host = parsed.host
-        draft.port = String(parsed.port)
-        draft.username = parsed.username
-        draft.password = parsed.password
-        draft.tls = parsed.tls
-        draft.skipCertVerify = parsed.skipCertVerify
-        draft.via = "proxy"
-        importNote = "已解析节点 \(parsed.name)（\(parsed.host):\(parsed.port)），默认设为链式转发。"
-        errorText = nil
-    }
-
-    private func runInlineTest() {
-        guard let input = buildInput() else { return }
-        isTesting = true
-        errorText = nil
-        Task {
-            defer { isTesting = false }
-            testResult = await model.testUpstream(input)
-        }
-    }
-
-    private func save() {
-        guard let input = buildInput() else {
-            errorText = "请填写完整的节点代号、地址与端口（1–65535）。"
-            return
-        }
-        if draft.originalName == nil && existingNames.contains(input.name) {
-            errorText = "已存在同名节点「\(input.name)」，请更换代号。"
-            return
-        }
-        isSaving = true
-        errorText = nil
-        Task {
-            defer { isSaving = false }
-            if let err = await onSave(input, draft.originalName) {
-                errorText = err
-            } else {
-                dismiss()
-            }
-        }
+private struct CompactGhostButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundStyle(Theme.text.opacity(0.9))
+            .padding(.horizontal, 9)
+            .frame(height: 28)
+            .background(Theme.panelRaised.opacity(configuration.isPressed ? 0.85 : 0.55))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Theme.border.opacity(0.75), lineWidth: 0.7))
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .opacity(enabled ? 1 : 0.45)
     }
 }

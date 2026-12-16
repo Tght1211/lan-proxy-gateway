@@ -157,24 +157,24 @@ struct ThemePalette: Identifiable {
         id: "light", name: "经典浅色", isDark: false,
         canvas: Color(hex: 0xedf1f6), sidebar: Color(hex: 0xf7f9fc),
         panel: Color.white, panelRaised: Color(hex: 0xf3f6fa),
-        border: Color(hex: 0xd5dee8), cyan: Color(hex: 0x0b877d),
+        border: Color(hex: 0xd5dee8), cyan: Color(hex: 0x00786f),
         coral: Color(hex: 0xc94257), lime: Color(hex: 0x2b8a47),
-        yellow: Color(hex: 0xb8720e), muted: Color(hex: 0x627080),
-        radius: 14, radiusSmall: 9, borderWidth: 0.9,
+        yellow: Color(hex: 0xb8720e), muted: Color(hex: 0x56667a),
+        radius: 15, radiusSmall: 8, borderWidth: 0.9,
         shadowOpacity: 0.06, shadowRadius: 10, fontDesign: .default,
-        canvasGradient: [Color(hex: 0xeaf0f7), Color(hex: 0xf3f6fa)]
+        canvasGradient: [Color(hex: 0xeff3fa), Color(hex: 0xf3f6fa)]
     )
 
     static let graphite = ThemePalette(
         id: "graphite", name: "石墨深色", isDark: true,
-        canvas: Color(hex: 0x0e1217), sidebar: Color(hex: 0x131820),
-        panel: Color(hex: 0x181f29), panelRaised: Color(hex: 0x212b38),
-        border: Color(hex: 0x2c3847), cyan: Color(hex: 0x3ed8c2),
-        coral: Color(hex: 0xf36c82), lime: Color(hex: 0x63d884),
-        yellow: Color(hex: 0xf4b946), muted: Color(hex: 0x8f9fb2),
-        radius: 14, radiusSmall: 9, borderWidth: 1.0,
+        canvas: Color(hex: 0x0c101b), sidebar: Color(hex: 0x111725),
+        panel: Color(hex: 0x171e2e), panelRaised: Color(hex: 0x212b40),
+        border: Color(hex: 0x303c54), cyan: Color(hex: 0x62e1ce),
+        coral: Color(hex: 0xf36c82), lime: Color(hex: 0x6ce5ac),
+        yellow: Color(hex: 0xf4b946), muted: Color(hex: 0xa2b1c2),
+        radius: 15, radiusSmall: 8, borderWidth: 1.0,
         shadowOpacity: 0.28, shadowRadius: 12, fontDesign: .default,
-        canvasGradient: [Color(hex: 0x0d1117), Color(hex: 0x131a24)]
+        canvasGradient: [Color(hex: 0x0b101b), Color(hex: 0x101624)]
     )
 
     static let midnight = ThemePalette(
@@ -249,10 +249,31 @@ struct ThemePalette: Identifiable {
     }
 }
 
+// Controls subscribe to palette changes without replacing their view identity.
+private struct ConsolePaletteKey: EnvironmentKey {
+    static var defaultValue: ThemePalette { Theme.palette }
+}
+
+extension EnvironmentValues {
+    var consolePalette: ThemePalette {
+        get { self[ConsolePaletteKey.self] }
+        set { self[ConsolePaletteKey.self] = newValue }
+    }
+}
+
+extension ThemePalette {
+    var text: Color { isDark ? Color(hex: 0xecf1f6) : Color(hex: 0x202a36) }
+    var soft: Color { cyan.opacity(isDark ? 0.18 : 0.12) }
+    var blue: Color { isDark ? Color(hex: 0x8cadff) : Color(hex: 0x315ec7) }
+    var upload: Color { isDark ? Color(hex: 0xc7a2ff) : Color(hex: 0x7552c1) }
+}
+
 enum Theme {
+    static var blue: Color { palette.blue }
+    static var upload: Color { palette.upload }
     static var palette = ThemePalette.graphite
-    static var text: Color { palette.isDark ? Color(hex: 0xecf1f6) : Color(hex: 0x202a36) }
-    static var soft: Color { palette.cyan.opacity(palette.isDark ? 0.18 : 0.12) }
+    static var text: Color { palette.text }
+    static var soft: Color { palette.soft }
     static var canvas: Color { palette.canvas }
     static var sidebar: Color { palette.sidebar }
     static var panel: Color { palette.panel }

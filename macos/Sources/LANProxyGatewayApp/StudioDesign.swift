@@ -1,44 +1,40 @@
 import SwiftUI
 
-/// Shared visual primitives from the approved HTML design. Controls stay native
-/// and accessible; their geometry and colors are consistent across all pages.
 struct StudioButtonStyle: ButtonStyle {
+    @Environment(\.consolePalette) private var palette
     var primary = false
-    @Environment(\.isEnabled) private var enabled
+
     func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        ConsoleButton(configuration: configuration, tint: primary ? palette.cyan : nil)
+    }
+}
+
+struct ConsoleButton: View {
+    @Environment(\.consolePalette) private var palette
+    let configuration: ButtonStyleConfiguration
+    let tint: Color?
+    @Environment(\.isEnabled) private var enabled
+    @State private var hovering = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: palette.radiusSmall, style: .continuous)
         configuration.label
-            .font(.system(size: 12, weight: primary ? .semibold : .medium))
-            .foregroundStyle(primary ? Theme.canvas : Theme.text)
-            .padding(.horizontal, 13)
-            .padding(.vertical, 7.5)
-            .background(
-                Group {
-                    if primary {
-                        LinearGradient(
-                            colors: [Theme.cyan, Theme.cyan.opacity(0.84)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    } else {
-                        Theme.panelRaised
-                    }
-                }
-            )
-            .overlay(
-                shape.stroke(
-                    primary ? Color.white.opacity(0.22) : Theme.border.opacity(0.9),
-                    lineWidth: 0.9
-                )
-            )
-            .clipShape(shape)
-            .shadow(color: primary ? Theme.cyan.opacity(0.22) : Color.black.opacity(0.12), radius: primary ? 6 : 2, y: 1)
-            .opacity(!enabled ? 0.42 : configuration.isPressed ? 0.76 : 1)
-            .scaleEffect(configuration.isPressed ? 0.98 : 1)
+            .font(.system(size: 12.5, weight: tint == nil ? .medium : .semibold))
+            .foregroundStyle(tint == nil ? palette.text : palette.isDark ? Color.black : Color.white)
+            .padding(.horizontal, 12)
+            .frame(minHeight: 31)
+            .background(tint ?? palette.panelRaised, in: shape)
+            .overlay(shape.strokeBorder(hovering && enabled ? palette.cyan :
+                        tint == nil ? palette.border : .clear, lineWidth: palette.borderWidth))
+            .brightness(hovering && enabled ? (palette.isDark ? 0.05 : -0.04) : 0)
+            .opacity(!enabled ? 0.48 : configuration.isPressed ? 0.7 : 1)
+            .contentShape(shape)
+            .onHover { hovering = $0 }
     }
 }
 
 struct StudioTabs: View {
+    @Environment(\.consolePalette) private var palette
     let title: String
     @Binding var selection: String
     let items: [(String, String, String)]
@@ -54,20 +50,20 @@ struct StudioTabs: View {
                         if !item.2.isEmpty {
                             StudioIcon(item.2)
                                 .frame(width: compact ? 14 : 15, height: compact ? 14 : 15)
-                                .foregroundStyle(isSelected ? Theme.cyan : Theme.muted)
+                                .foregroundStyle(isSelected ? palette.cyan : palette.muted)
                         }
                         Text(item.1)
                             .font(.system(size: compact ? 12 : 12.5, weight: isSelected ? .semibold : .medium))
                     }
-                    .foregroundStyle(isSelected ? Theme.text : Theme.muted)
+                    .foregroundStyle(isSelected ? palette.text : palette.muted)
                     .padding(.horizontal, compact ? 11 : 14)
                     .padding(.vertical, compact ? 6 : 9)
-                    .background(isSelected ? Theme.panelRaised : .clear)
+                    .background(isSelected ? palette.panelRaised : .clear)
                     .overlay(
-                        tabShape.stroke(isSelected ? Theme.border.opacity(0.9) : .clear, lineWidth: 0.8)
+                        tabShape.stroke(isSelected ? palette.border.opacity(0.9) : .clear, lineWidth: 0.8)
                     )
                     .clipShape(tabShape)
-                    .shadow(color: isSelected ? Color.black.opacity(Theme.palette.isDark ? 0.25 : 0.06) : .clear, radius: 4, y: 1)
+                    .shadow(color: isSelected ? Color.black.opacity(palette.isDark ? 0.25 : 0.06) : .clear, radius: 4, y: 1)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -76,8 +72,8 @@ struct StudioTabs: View {
             }
         }
         .padding(compact ? 3 : 4)
-        .background(Theme.panel)
-        .overlay(containerShape.stroke(Theme.border.opacity(0.85), lineWidth: 0.8))
+        .background(palette.panel)
+        .overlay(containerShape.stroke(palette.border.opacity(0.85), lineWidth: 0.8))
         .clipShape(containerShape)
     }
 }
@@ -93,37 +89,34 @@ struct StudioTag: View {
 }
 
 struct StudioSelect: View {
+    @Environment(\.consolePalette) private var palette
     let title: String
     @Binding var selection: String
     let options: [(String, String)]
     var compact = false
-    @State private var expanded = false
-    @Environment(\.isEnabled) private var enabled
+    private var value: String { options.first { $0.0 == selection }?.1 ?? selection }
+
     var body: some View {
-        Button { expanded = true } label: {
-            HStack {
-                Text(options.first { $0.0 == selection }?.1 ?? selection).lineLimit(1)
-                Spacer(minLength:8)
-                Image(systemName:"chevron.down").font(.system(size:10)).foregroundStyle(Theme.muted)
-            }.font(.system(size:compact ? 11 : 12)).foregroundStyle(Theme.text)
-                .padding(.horizontal, compact ? 7 : 10).padding(.vertical, compact ? 5 : 10)
-                .background(Theme.panelRaised)
-                .overlay(RoundedRectangle(cornerRadius:7).stroke(Theme.border,lineWidth:0.8))
-                .clipShape(RoundedRectangle(cornerRadius:7)).contentShape(Rectangle())
-                .opacity(enabled ? 1:0.5)
-        }.buttonStyle(.plain).accessibilityLabel(title).accessibilityValue(options.first{$0.0 == selection}?.1 ?? selection)
-            .popover(isPresented:$expanded,arrowEdge:.bottom) {
-                VStack(alignment:.leading,spacing:2) {
-                    ForEach(options,id:\.0) { option in
-                        Button { selection=option.0;expanded=false } label: {
-                            HStack { Text(option.1);Spacer();if selection == option.0 {Image(systemName:"checkmark").foregroundStyle(Theme.cyan)} }
-                                .font(.system(size:12)).padding(9).frame(minWidth:150)
-                                .background(selection == option.0 ? Theme.soft:.clear).cornerRadius(5)
-                                .contentShape(Rectangle())
-                        }.buttonStyle(.plain)
-                    }
-                }.padding(6).foregroundStyle(Theme.text).background(Theme.panel)
+        Menu {
+            Picker(title, selection: $selection) {
+                ForEach(options, id: \.0) { option in
+                    Text(option.1).tag(option.0)
+                }
+            }.pickerStyle(.inline).labelsHidden()
+        } label: {
+            HStack(spacing: 5) {
+                Text(value).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.up.chevron.down").font(.caption2).foregroundStyle(palette.muted)
             }
+            .font(.system(size: compact ? 12 : 13)).foregroundStyle(palette.text)
+            .padding(.horizontal, compact ? 9 : 11).frame(height: compact ? 30 : 36)
+            .background(palette.panelRaised, in: RoundedRectangle(cornerRadius: palette.radiusSmall))
+            .overlay(RoundedRectangle(cornerRadius: palette.radiusSmall).stroke(palette.border))
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden)
+        .accessibilityLabel(title).accessibilityValue(value)
+        .help("\(title) · \(value)")
     }
 }
 
@@ -181,7 +174,14 @@ private struct StudioSymbol: Shape {
             p.move(to:CGPoint(x:5,y:20));p.addQuadCurve(to:CGPoint(x:1,y:18),control:CGPoint(x:0,y:22))
             p.addLine(to:CGPoint(x:3,y:9));p.addQuadCurve(to:CGPoint(x:6,y:6),control:CGPoint(x:4,y:6))
             line([(6,11),(10,11)]);line([(8,9),(8,13)]);circle(16,10,0.3);circle(19,13,0.3)
-        case "desktopcomputer", "laptopcomputer", "desktopcomputer.and.macbook":
+        case "appletv.fill", "tv":
+            box(1.5, 4, 21, 14, 2)
+            line([(7, 18), (5, 21)])
+            line([(17, 18), (19, 21)])
+        case "laptopcomputer":
+            box(3, 4, 18, 13, 1.5)
+            line([(1, 19), (3, 20), (21, 20), (23, 19)])
+        case "desktopcomputer", "desktopcomputer.and.macbook":
             box(2,3,20,14,1.5);line([(12,17),(12,21)]);line([(8,21),(16,21)])
         case "cloud":
             p.move(to:CGPoint(x:7,y:19));p.addCurve(to:CGPoint(x:5,y:8),control1:CGPoint(x:-1,y:18),control2:CGPoint(x:0,y:9))

@@ -162,6 +162,39 @@ struct GatewayClient {
         return try await output(arguments: ["egress", "upstreams", "set", "--upstreams-json", json], privileged: false)
     }
 
+    func setUpstreamGroups(_ groups: [UpstreamGroupInput]) async throws -> String {
+        let data = try JSONEncoder().encode(groups)
+        guard let json = String(data: data, encoding: .utf8) else {
+            throw GatewayClientError.invalidOutput("无法编码链式节点组")
+        }
+        return try await output(arguments: ["egress", "groups", "set", "--groups-json", json], privileged: false)
+    }
+
+    func selectUpstreamGroupActive(group: String, member: String) async throws -> String {
+        try await output(arguments: ["egress", "groups", "select", group, member], privileged: false)
+    }
+
+    func setUpstreamGroupEnabled(group: String, enabled: Bool) async throws -> String {
+        try await output(arguments: ["egress", "groups", enabled ? "enable" : "disable", group], privileged: false)
+    }
+
+    func switchRoutingRules(from: String, to: String) async throws -> RuleMigrationResult {
+        let data = try await run(
+            arguments: ["routing", "switch", "--from", from, "--to", to, "--json"],
+            privileged: false
+        ).data
+        return try JSONDecoder().decode(RuleMigrationResult.self, from: data)
+    }
+
+    func copyRoutingRules(from: String, to: String, group: String? = nil) async throws -> RuleMigrationResult {
+        var args = ["routing", "copy", "--from", from, "--to", to, "--json"]
+        if let group, !group.isEmpty {
+            args += ["--group", group]
+        }
+        let data = try await run(arguments: args, privileged: false).data
+        return try JSONDecoder().decode(RuleMigrationResult.self, from: data)
+    }
+
     func testUpstream(_ upstream: NamedUpstreamInput) async throws -> UpstreamTestResult {
         let data = try JSONEncoder().encode(upstream)
         guard let json = String(data: data, encoding: .utf8) else {
@@ -177,25 +210,27 @@ struct GatewayClient {
         try await output(arguments: ["learning", action, host], privileged: false)
     }
 
-    func setRoutingRules(_ rules: [RoutingRule], expected: [RoutingRule]? = nil) async throws -> String {
-        let data = try JSONEncoder().encode(rules)
-        guard let json = String(data: data, encoding: .utf8) else {
-            throw GatewayClientError.invalidOutput("无法编码分流规则")
+    func setRoutingRules(_ rules: [RoutingRule], expected: [RoutingRule]) async throws -> String {
+        guard let engineURL else { throw GatewayClientError.engineNotFound }
+        let encoder = JSONEncoder()
+        let input = try encoder.encode(["rules": rules, "expected": expected])
+        // Development builds may use an older external CLI. Keep its flags
+        // for small edits. Never drop the baseline to fit an argument limit.
+        if engineURL != bundledEngineURL && input.count < 128 * 1024 {
+            let arguments = ["routing", "set",
+                             "--rules-json", String(decoding: try encoder.encode(rules), as: UTF8.self),
+                             "--expected-rules-json", String(decoding: try encoder.encode(expected), as: UTF8.self)]
+            return try await runProcess(executable: engineURL, arguments: arguments).text
         }
-        var arguments = ["routing", "set", "--rules-json", json]
-        if let expected {
-            let baseline = try JSONEncoder().encode(expected)
-            arguments += ["--expected-rules-json", String(decoding: baseline, as: UTF8.self)]
-        }
-        return try await output(arguments: arguments, privileged: false)
+        return try await runProcess(executable: engineURL, arguments: ["routing", "set", "--stdin"], input: input).text
     }
 
     func setConnectionRoutingRule(_ shortcut: ConnectionRoutingShortcut, action: ConnectionRouteAction) async throws -> String {
         try await shortcut.save(action: action, readRules: {
             guard let rules = try await self.status().routing else { throw ConnectionRoutingError.unavailable }
             return rules
-        }, writeRules: { rules in
-            _ = try await self.setRoutingRules(rules)
+        }, writeRules: { rules, baseline in
+            _ = try await self.setRoutingRules(rules, expected: baseline)
         })
         return "已保存精确域名规则"
     }

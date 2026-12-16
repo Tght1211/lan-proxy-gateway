@@ -14,17 +14,23 @@
 [![Go + SwiftUI](https://img.shields.io/badge/Built%20with-Go%20%2B%20SwiftUI-0ea5e9?style=flat-square)](docs/architecture.md)
 [![License](https://img.shields.io/github/license/Tght1211/lan-proxy-gateway?style=flat-square)](LICENSE)
 
-[**立即下载最新版**](https://github.com/Tght1211/lan-proxy-gateway/releases/latest) · [**3 分钟快速开箱**](#-3-分钟快速开箱) · [**精美界面一览**](#-精美界面一览) · [**原理与架构图**](#-工作原理与系统架构) · [**交给 AI 自动配置**](#-第-4-步不会手动配直接交给-ai-agent) · [**English**](README_EN.md)
+[**立即下载最新版**](https://github.com/Tght1211/lan-proxy-gateway/releases/latest) · [**3 分钟快速开箱**](#3-分钟快速开箱) · [**精美界面一览**](#精美界面一览) · [**原理与架构图**](#工作原理与系统架构) · [**交给 AI 自动配置**](#第-4-步不会手动配直接交给-ai-agent) · [**English**](README_EN.md)
 
 <br />
 
-<img src="docs/images/v4.6/01-overview-graphite.png" alt="LAN Proxy Gateway v4.6 网络总览：Bento 仪表盘、实时吞吐折线与点阵流量航路拓扑" width="100%" />
+<img src="docs/images/v4.7.1/overview.png" alt="网络总览里的实时流量、出口健康与设备拓扑" width="100%" />
 
-*新版 v4.6 原生 macOS 控制台：4 张 Bento 核心指标卡、顶栏实时网速与双出口延迟、点阵蓝图流量拓扑与出口健康监控。*
+*v4.7.1 macOS 控制台 · 从设备接入、规则匹配到最终出口，在一张拓扑图上查看流量路径。图中使用示例数据。*
 
 </div>
 
 ---
+
+## [v4.7.1 更新](docs/releases/v4.7.1.md)
+
+- **一次切换多个服务的出口。** 在「配置规则 → 链式出口」创建节点组，例如 `ai`。把需要联动的规则指向 `proxy:ai`，切换成员后新连接就会跟随。关闭节点组时，这些连接走主代理。
+- **按需启用内置规则。** 「配置规则 → 分流规则 → 内置规则库」新增 13 组可选服务，共 35 条。先预览哪些域名已有规则，再把缺少的条目加入草稿。升级时不会自动启用。
+- **排查某次访问走了哪个出口。** 在「设备接入」选中设备，查看策略和最近连接，再到规则编辑器按全局序号检查覆盖关系。按 `⌘K` 可以直接搜索功能。
 
 ## 30 秒看懂：它能帮你解决什么？
 
@@ -126,37 +132,39 @@ flowchart TD
 
 ## 精美界面一览
 
-全新 `v4.6` 采用分层深色质感、顶部高光描边、Bento 卡片布局与 5 套内置主题（**石墨深色 / 深海极光 / 经典浅色 / 海雾蓝 / 暖沙米**），支持 `⌘1–⌘5` 快速切页与 `⌘R` 手动刷新：
+下图使用示例数据。按 `⌘1` 到 `⌘5` 切换页面，`⌘K` 搜索功能，`⌘R` 刷新。切页或换主题都会保留规则草稿。
+
+以图中的 GitHub 预设为例，已有的 `github.com` 直连规则会保留。只有 `githubusercontent.com` 和 `githubassets.com` 会加入草稿。点「查看变更」核对后，再点「应用规则」。
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/images/v4.6/02-overview-midnight.png" alt="深海极光主题网络总览" /><br />
-      <sub><b>深海极光（Midnight）主题</b> · Bento 核心卡片 + 实时吞吐面积图 + 蓝图拓扑</sub>
+      <img src="docs/images/v4.7.1/rules.png" alt="分流规则 · 检查优先级与草稿变更" /><br />
+      <sub>分流规则 · 检查优先级与草稿变更</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/images/v4.6/03-devices-gateway.png" alt="设备接入与 PS5 配置指引" /><br />
-      <sub><b>设备接入</b> · 3 模式对比 + PS5/Switch/手机分步指引 + 行内一键切换设备策略</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/images/v4.6/04-devices-pac-qr.png" alt="PAC 自动代理扫码二维码" /><br />
-      <sub><b>自动代理 PAC</b> · 原生 CoreImage 二维码，手机扫码即可配置</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/images/v4.6/05-connections.png" alt="实时流量记录" /><br />
-      <sub><b>流量记录</b> · 暂停刷新冻结 + 首响应耗时 (ms) + 彩色胶囊标签与右键快捷分流</sub>
+      <img src="docs/images/v4.7.1/library.png" alt="内置规则库 · 保留已有出口，只补缺少的域名" /><br />
+      <sub>内置规则库 · 保留已有出口，只补缺少的域名</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/images/v4.6/06-rules.png" alt="分流规则编辑器" /><br />
-      <sub><b>配置规则与自学习</b> · 分组管理、Diff 变更对比、三方合并与批量采纳/撤销</sub>
+      <img src="docs/images/v4.7.1/upstreams.png" alt="链式出口 · 切换节点组成员或整组测速" /><br />
+      <sub>链式出口 · 切换节点组成员或整组测速</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/images/v4.6/07-settings.png" alt="设置、故障兜底与网络诊断中心" /><br />
-      <sub><b>设置与诊断中心</b> · 代理故障兜底策略、Clash TUN 共存体检、NAT 诊断与分级日志</sub>
+      <img src="docs/images/v4.7.1/devices.png" alt="设备接入 · 查看单台设备的策略与最近连接" /><br />
+      <sub>设备接入 · 查看单台设备的策略与最近连接</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/images/v4.7.1/connections.png" alt="流量记录 · 按结果、设备和出口筛选" /><br />
+      <sub>流量记录 · 按结果、设备和出口筛选</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/images/v4.7.1/settings.png" alt="设置 · 管理故障策略与接入方式" /><br />
+      <sub>设置 · 管理故障策略与接入方式</sub>
     </td>
   </tr>
 </table>
@@ -199,7 +207,7 @@ flowchart TD
 ### 第 2 步：启动核心并配置上游代理（30 秒）
 
 1. 打开 **LAN Proxy Gateway.app**，首次启动核心时按系统提示完成管理员授权。
-2. 在 **「网络总览」** 点击 **「编辑代理源」**（或顶栏右侧代理胶囊）：
+2. 在 **「网络总览」** 向下滚动到代理出口，点击 **「配置代理源」** 或 **「编辑代理源」**。
    - 填入本机代理软件（如 Clash Verge / Mihomo / sing-box）的协议与端口，例如 `HTTP` 或 `SOCKS5` + `127.0.0.1:7897`。
    - 点击 **「测试代理」**，提示连通正常后点击 **「应用代理」**。
 3. **如果你在 Mac 上常开 Clash Verge / Mihomo 的 TUN（虚拟网卡）模式**：**完全不用关 TUN！** `v4.6.2+` 会自动检测宿主机 `utun` 并将本网关的 Fake-IP 网段无感避让至 `198.19.0.0/16`，实现原生共存。
@@ -292,11 +300,12 @@ gateway agent snapshot
 
 | 快捷键 / 入口 | 你可以在这里做什么 |
 |---|---|
-| **`⌘1` 网络总览** | 看实时下载/上传曲线、双出口延迟、公网出口 IP、组件状态、一键复制 PAC、切换断网兜底策略、点击拓扑任意节点直达配置 |
-| **`⌘2` 配置规则** | 交互式/文本式编辑分流规则（含 Diff 变更对比与并发合并）、全高自学习管理（一键采纳/撤销/恢复当前页） |
-| **`⌘3` 设备接入** | 3 模式对比、PS5/Switch/iOS/Android/Apple TV 指引、PAC 扫码二维码、**设备列表行内一键切换策略**（默认 / 代理 / 直连 / 拒绝） |
-| **`⌘4` 流量记录** | **暂停刷新**冻结排查、查看时间与首响应延迟 (`ms`)、行内失败原因、右键一键复制域名或设为代理/直连 |
-| **`⌘5` 设置** | **功能与接入**（兜底策略 + HTTP/PAC）、**网络诊断**（健康体检 + TUN 共存状态 + NAT/UPnP 诊断 + 一键复制诊断报告）、**外观与通用**（5 套主题 + 开机自启）、**版本与更新**（App 内一键下载校验更新）、**CLI 与 Agent**、**全高实时日志**（`ALL / WARN+ / ERROR` 筛选） |
+| **`⌘1` 网络总览** | 查看最近一分钟的流量、出口健康和季度用量，放大拓扑或聚焦单台设备 |
+| **`⌘2` 配置规则** | 添加服务预设、定位被覆盖的规则、查看变更、管理节点组与自动学习 |
+| **`⌘3` 设备接入** | 查看设备的最近连接，切换设备策略，获取静态网关、PAC、HTTP 或热点接入指引 |
+| **`⌘4` 流量记录** | 暂停列表，按连接结果、设备和出口筛选，查看首响应耗时或设置域名分流 |
+| **`⌘5` 设置** | 管理故障策略、网络诊断、外观、版本更新、CLI 与 Agent、实时日志 |
+| **`⌘K`** | 搜索功能，用方向键选择，回车打开 |
 | **`⌘R`** | 随时手动刷新全部实时状态与遥测数据 |
 
 ---

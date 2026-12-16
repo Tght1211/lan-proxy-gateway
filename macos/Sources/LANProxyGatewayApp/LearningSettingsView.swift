@@ -20,7 +20,7 @@ struct LearningSettingsView: View {
             }
         }
         .onAppear { syncFromStats(model.stats, force: !loaded) }
-        .onReceive(model.$stats) { stats in
+        .onReceive(model.$snapshot.map(\.stats)) { stats in
             syncFromStats(stats, force: !loaded)
         }
     }

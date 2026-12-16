@@ -62,9 +62,72 @@ struct NetworkTopologyDevices {
     }
 }
 
+struct TopologyLink: Hashable {
+    let source: String
+    let target: String
+
+    init(_ source: String, _ target: String) {
+        self.source = source
+        self.target = target
+    }
+}
+
+/// Retain whole paths so focusing a device cannot pick up another device's
+/// exit at a shared gateway. Static wiring alone is never traffic evidence.
+struct TopologyRoutes {
+    struct Trace {
+        var nodes = Set<String>()
+        var links = Set<TopologyLink>()
+        var count = 0
+
+        mutating func include(_ path: [String]) {
+            count += 1
+            nodes.formUnion(path)
+            links.formUnion(zip(path, path.dropFirst()).map(TopologyLink.init))
+        }
+    }
+
+    let wiring: [TopologyLink]
+    let observed: Trace
+    let focused: Trace
+
+    static func path(for connection: ConnectionInfo, hotspot: HotspotStatus?,
+                     collapsed: Set<String> = []) -> [String]? {
+        let entry = NetworkIngress.resolve(connection, hotspot: hotspot)
+        guard entry != .unknown else { return nil }
+        let device = collapsed.contains(connection.srcIP) ? "inactive-devices" : "device:" + connection.srcIP
+        let prefix = [device, entry.rawValue, entry == .wifi ? "hotspot" : "lan", "policy", "rules"]
+        if connection.outcome == .rejected { return prefix + ["reject"] }
+        return prefix + [connection.viaProxy ? "proxy" : "direct", "internet"]
+    }
+
+    init(connections: [ConnectionInfo], hotspot: HotspotStatus?, visible: Set<String>,
+         collapsed: Set<String>, focus: String?) {
+        var all = Trace()
+        var selected = Trace()
+        for connection in connections {
+            guard let path = Self.path(for: connection, hotspot: hotspot, collapsed: collapsed),
+                  path.allSatisfy(visible.contains) else { continue }
+            all.include(path)
+            if let focus, path.contains(focus) { selected.include(path) }
+        }
+        let fixed = [
+            TopologyLink("wifi", "hotspot"), TopologyLink("gateway", "lan"), TopologyLink("http", "lan"),
+            TopologyLink("hotspot", "policy"), TopologyLink("lan", "policy"), TopologyLink("policy", "rules"),
+            TopologyLink("rules", "direct"), TopologyLink("direct", "internet"), TopologyLink("rules", "reject"),
+            TopologyLink("rules", "proxy"), TopologyLink("proxy", "internet"), TopologyLink("learning", "rules")
+        ]
+        let entries = all.links.filter { $0.source.hasPrefix("device:") || $0.source == "inactive-devices" }
+        wiring = fixed.filter { visible.contains($0.source) && visible.contains($0.target) }
+            + entries.sorted { ($0.source, $0.target) < ($1.source, $1.target) }
+        observed = all
+        focused = focus == nil ? all : selected
+    }
+}
+
 enum NetworkTopologyLayout {
-    static let topInset: Double = 64
-    static let bottomInset: Double = 82
+    static let topInset: Double = 75
+    static let bottomInset: Double = 85
     static let deviceSpacing: Double = 96
 
     static func orderedDevices(_ devices: [UsageAggregate], inactive: Set<String>) -> [UsageAggregate] {
@@ -76,7 +139,7 @@ enum NetworkTopologyLayout {
         }
     }
     static func minimumHeight(deviceCount: Int) -> Double {
-        topInset + bottomInset + max(192, Double(max(0, deviceCount - 1)) * deviceSpacing)
+        topInset + bottomInset + max(232, Double(max(0, deviceCount - 1)) * deviceSpacing)
     }
     static func verticalPosition(row: Double, height: Double) -> Double {
         topInset + max(0, height - topInset - bottomInset) * row / 3
@@ -164,7 +227,7 @@ struct NetworkGlobalHealth {
     var hasFailure: Bool { conditions.contains(.degraded) || conditions.contains(.unavailable) }
     var title: String {
         if conditions.allSatisfy({ $0 == .stopped }) { return "网关已停止" }
-        if healthyCount == conditions.count { return "全部正常" }
+        if healthyCount == conditions.count { return "出口正常" }
         if hasFailure { return healthyCount > 0 ? "部分异常" : "检测异常" }
         return healthyCount > 0 ? "检测未齐" : "等待检测"
     }
@@ -180,34 +243,67 @@ struct NetworkGlobalHealth {
                           at: Date = Date(), includeProbe: Bool = true) -> NetworkExitCondition {
         guard isRunning else { return .stopped }
         guard let stats else { return .unknown }
-        let connections = stats.relay.active + stats.relay.recent
-        var latest: (at: Date, condition: NetworkExitCondition)?
-        for connection in connections {
-            guard !connection.rejected, (connection.viaProxy ? "proxy" : "direct") == exit else { continue }
-            let timestamp: Date
-            if case .failed = connection.outcome {
-                timestamp = connection.endedAt ?? connection.startedAt
-            } else {
-                timestamp = connection.lastTrafficAt ?? connection.endedAt ?? connection.startedAt
-            }
-            guard (0...300).contains(at.timeIntervalSince(timestamp)) else { continue }
-            if let latest, timestamp <= latest.at { continue }
+        let observations = ExitObservations(stats: stats, exit: exit)
+        return observations.condition(at: at, includeProbe: includeProbe)
+    }
+
+    fileprivate init(conditions: [NetworkExitCondition]) { self.conditions = conditions }
+}
+
+// Project outcome and timestamp once per record. Order is preserved for
+// equal timestamps, and a probe wins a tie with a connection.
+private struct ExitObservations {
+    private let samples: [(at: Date, condition: NetworkExitCondition)]
+    private let probes: [ProbePoint]
+    private let outage: EgressHealthStats?
+
+    init(stats: RuntimeStats, exit: String) {
+        probes = stats.health(for: exit)?.history ?? []
+        outage = exit == "proxy" && stats.egressHealth?.proxyDown == true ? stats.egressHealth : nil
+        samples = (stats.relay.active + stats.relay.recent).compactMap { connection in
+            guard !connection.rejected, (connection.viaProxy ? "proxy" : "direct") == exit else { return nil }
             switch connection.outcome {
-            case .active, .success: latest = (timestamp, .healthy)
-            case .failed: latest = (timestamp, .degraded)
-            case .waiting, .noData, .rejected: continue
+            case .active, .success:
+                return (connection.lastTrafficAt ?? connection.endedAt ?? connection.startedAt, .healthy)
+            case .failed:
+                return (connection.endedAt ?? connection.startedAt, .degraded)
+            case .waiting, .noData, .rejected: return nil
             }
-        }
-        if includeProbe,
-           let probe = stats.health(for: exit)?.history.last(where: { (0..<30).contains(at.timeIntervalSince($0.at)) }),
+        }.sorted { $0.at > $1.at }
+    }
+
+    func condition(at: Date, includeProbe: Bool = true, current: Bool = true) -> NetworkExitCondition {
+        // A port outage can precede the next probe. Never backdate it when
+        // the core doesn't provide a start time.
+        if let outage, current || outage.since.map({ $0 <= at }) == true { return .unavailable }
+        let latest = samples.first { $0.at <= at }
+        if includeProbe, let probe = probes.last(where: { (0..<30).contains(at.timeIntervalSince($0.at)) }),
            latest.map({ probe.at >= $0.at }) ?? true {
             return probe.ok ? .healthy : .unavailable
         }
-        return latest?.condition ?? .unknown
+        guard let latest, at.timeIntervalSince(latest.at) <= 300 else { return .unknown }
+        return latest.condition
     }
 }
 
-struct ConnectionListFilter: Equatable {
+struct NetworkHealthTimeline {
+    let current: NetworkGlobalHealth
+    let history: [NetworkGlobalHealth]
+
+    init(stats: RuntimeStats?, proxyConfigured: Bool, isRunning: Bool, at: Date) {
+        let exits = proxyConfigured ? ["proxy", "direct"] : ["direct"]
+        let observations = exits.map { exit in stats.map { ExitObservations(stats: $0, exit: exit) } }
+        func sample(_ time: Date) -> NetworkGlobalHealth {
+            NetworkGlobalHealth(conditions: observations.map {
+                isRunning ? ($0?.condition(at: time, current: time == at) ?? .unknown) : .stopped
+            })
+        }
+        current = sample(at)
+        history = (1...29).reversed().map { sample(at.addingTimeInterval(-10 * Double($0))) } + [current]
+    }
+}
+
+struct ConnectionListFilter: Hashable {
     var search = ""
     var outcome = "全部"
     var device = "全部设备"
@@ -216,17 +312,21 @@ struct ConnectionListFilter: Equatable {
 }
 
 struct ConnectionListProjection {
+    let filter: ConnectionListFilter
     let connections: [ConnectionInfo]
     let devices: [String]
     let counts: [String: Int]
     let responseRate: String
+    let frequentFailure: (host: String, count: Int)?
     var total: Int { counts["全部", default: 0] }
 
     init(records: [ConnectionInfo], filter: ConnectionListFilter = .init(), labels: [String: String] = [:]) {
+        self.filter = filter
         var visible: [ConnectionInfo] = []
         var addresses = Set<String>()
         var totals: [String: Int] = [:]
         var responses = 0
+        var failedHosts: [String: Int] = [:]
         for record in records {
             addresses.insert(record.srcIP)
             let matchesSearch = filter.search.isEmpty || record.srcIP.localizedCaseInsensitiveContains(filter.search) ||
@@ -247,12 +347,19 @@ struct ConnectionListProjection {
             totals["全部", default: 0] += 1
             totals[outcome, default: 0] += 1
             if record.fallback { totals["出口回退", default: 0] += 1 }
+            if outcome == "失败", record.dstHost != "--", !record.dstHost.isEmpty {
+                failedHosts[record.dstHost, default: 0] += 1
+            }
             if !record.rejected && record.down > 0 { responses += 1 }
             if filter.outcome == "全部" || filter.outcome == outcome ||
                 (filter.outcome == "出口回退" && record.fallback) {
                 visible.append(record)
             }
         }
+        let top = failedHosts.max { lhs, rhs in
+            lhs.value == rhs.value ? lhs.key > rhs.key : lhs.value < rhs.value
+        }
+        frequentFailure = top.flatMap { $0.value > 1 ? ($0.key, $0.value) : nil }
         connections = visible
         devices = addresses.sorted()
         counts = totals
@@ -398,5 +505,16 @@ struct NetworkEventFeed {
         }
         while order.count > 512 { seen.remove(order.removeFirst()) }
         return Array(fresh.suffix(12))
+    }
+}
+
+/// Keep a policy editor tied to a specific IP as traffic reorders the list.
+/// If that IP disappears, require an explicit choice before exposing another policy.
+struct DeviceSelection {
+    var address: String?
+
+    func current(in devices: [UsageAggregate]) -> UsageAggregate? {
+        guard let address else { return devices.first }
+        return devices.first { $0.name == address }
     }
 }

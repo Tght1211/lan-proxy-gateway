@@ -114,6 +114,11 @@ struct LANProxyGatewayApp: App {
                     MainWindowCoordinator.shared.openMainWindow()
                 }
                 .keyboardShortcut("0", modifiers: .command)
+                Button("快速查找…") {
+                    MainWindowCoordinator.shared.openMainWindow()
+                    model.showQuickNavigation = true
+                }
+                .keyboardShortcut("k", modifiers: .command)
                 Button("刷新状态") {
                     Task { await model.refresh() }
                 }

@@ -6,57 +6,28 @@ import UniformTypeIdentifiers
 // MARK: - Components
 
 struct Panel<Content: View>: View {
+    @Environment(\.consolePalette) private var palette
     var fillHeight = false
     var padding: CGFloat = 20
     var accent: Color? = nil
     @ViewBuilder let content: Content
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Theme.radius, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: palette.radius, style: .continuous)
         VStack(alignment: .leading, spacing: 0) { content }
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .topLeading)
             .frame(maxHeight: fillHeight ? .infinity : nil, alignment: .topLeading)
-            .background(
-                ZStack(alignment: .top) {
-                    Theme.panel
-                    if let accent {
-                        LinearGradient(
-                            colors: [accent.opacity(Theme.palette.isDark ? 0.10 : 0.06), .clear],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                        .frame(height: 68)
-                    }
-                }
-            )
-            .overlay(alignment: .top) {
+            .background(palette.panel, in: shape)
+            .overlay {
                 if let accent {
-                    Rectangle()
-                        .fill(
-                            LinearGradient(
-                                colors: [accent.opacity(0.0), accent.opacity(0.85), accent.opacity(0.0)],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                        )
-                        .frame(height: 2)
+                    LinearGradient(colors: [accent.opacity(0.045), .clear],
+                                   startPoint: .topLeading, endPoint: .center)
+                        .clipShape(shape).allowsHitTesting(false)
                 }
             }
-            .overlay(
-                shape.stroke(
-                    LinearGradient(
-                        colors: [
-                            (Theme.palette.isDark ? Color.white.opacity(0.11) : Theme.border.opacity(0.95)),
-                            Theme.border.opacity(Theme.palette.isDark ? 0.55 : 0.7)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: max(Theme.borderWidth, 0.8)
-                )
-            )
-            .clipShape(shape)
-            .shadow(color: Color.black.opacity(Theme.shadowOpacity), radius: Theme.shadowRadius, y: 4)
+            .overlay(shape.strokeBorder(palette.border.opacity(0.85), lineWidth: palette.borderWidth))
+            .shadow(color: Color.black.opacity(palette.shadowOpacity * 0.6),
+                    radius: palette.shadowRadius * 0.55, y: 2)
     }
 }
 
@@ -120,8 +91,9 @@ struct RecentStrip: View {
 }
 
 struct EmptyTelemetry: View {
+    @Environment(\.consolePalette) private var palette
     let icon: String, text: String
-    var body: some View { VStack(spacing: 9) { Image(systemName: icon).font(.title2).foregroundStyle(Theme.muted); Text(text).font(.caption).foregroundStyle(Theme.muted) }.frame(maxWidth: .infinity, maxHeight: .infinity).padding(24) }
+    var body: some View { VStack(spacing: 9) { Image(systemName: icon).font(.title2).foregroundStyle(palette.muted); Text(text).font(.caption).foregroundStyle(palette.muted) }.frame(maxWidth: .infinity, maxHeight: .infinity).padding(24) }
 }
 
 struct CopyButton: View {
@@ -153,19 +125,27 @@ struct CopyButton: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(copied ? Theme.lime : Theme.cyan)
+        .disabled(value.isEmpty || value == "—")
+        .accessibilityLabel(label.map { "复制\($0)" } ?? "复制到剪贴板")
         .help(label.map { "复制\($0)" } ?? "复制到剪贴板")
     }
 }
 
 struct SetupValue: View {
+    @Environment(\.consolePalette) private var palette
     let label: String, value: String
-    init(_ label: String, _ value: String) { self.label = label; self.value = value }
+    let copyable: Bool
+    init(_ label: String, _ value: String, copyable: Bool = true) {
+        self.label = label
+        self.value = value
+        self.copyable = copyable
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(label).font(.caption).foregroundStyle(Theme.muted)
+            Text(label).font(.caption).foregroundStyle(palette.muted)
             HStack(spacing: 6) {
                 Text(value).font(.system(.body, design: .monospaced)).textSelection(.enabled)
-                CopyButton(value: value, label: label)
+                if copyable { CopyButton(value: value, label: label) }
             }
         }
     }
@@ -195,7 +175,20 @@ struct ExitFact: View {
 }
 
 struct SettingsRow<Actions: View>: View {
+    @Environment(\.consolePalette) private var palette
     let title: String, detail: String
     @ViewBuilder let actions: Actions
-    var body: some View { HStack { VStack(alignment: .leading, spacing: 4) { Text(title).fontWeight(.semibold); Text(detail).font(.caption).foregroundStyle(Theme.muted).lineLimit(1) }; Spacer(); HStack { actions } }.padding(.vertical, 10) }
+    var body: some View {
+        HStack(spacing: 18) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(title).font(.system(size: 14, weight: .semibold))
+                if !detail.isEmpty {
+                    Text(detail).font(.callout).foregroundStyle(palette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 0)
+            HStack { actions }.fixedSize()
+        }.padding(.vertical, 13)
+    }
 }

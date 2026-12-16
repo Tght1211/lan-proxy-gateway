@@ -14,17 +14,23 @@ Zero Client Apps · Native macOS Console & Cross-Platform Linux CLI · End-to-En
 [![Go + SwiftUI](https://img.shields.io/badge/Built%20with-Go%20%2B%20SwiftUI-0ea5e9?style=flat-square)](docs/architecture.md)
 [![License](https://img.shields.io/github/license/Tght1211/lan-proxy-gateway?style=flat-square)](LICENSE)
 
-[**Download Latest**](https://github.com/Tght1211/lan-proxy-gateway/releases/latest) · [**3-Minute Quick Start**](#-3-minute-quick-start) · [**UI Showcase**](#-interface-showcase) · [**Architecture**](#-how-it-works--architecture) · [**AI Agent Skill**](#-step-4-prefer-hands-off-setup-use-the-ai-agent-skill) · [**简体中文**](README.md)
+[**Download Latest**](https://github.com/Tght1211/lan-proxy-gateway/releases/latest) · [**3-Minute Quick Start**](#3-minute-quick-start) · [**UI Showcase**](#interface-showcase) · [**Architecture**](#how-it-works--architecture) · [**AI Agent Skill**](#step-4-prefer-hands-off-setup-use-the-ai-agent-skill) · [**简体中文**](README.md)
 
 <br />
 
-<img src="docs/images/v4.6/01-overview-graphite.png" alt="LAN Proxy Gateway v4.6 Overview: Bento KPI cards, throughput sparkline, and blueprint traffic topology" width="100%" />
+<img src="docs/images/v4.7.1/overview.png" alt="Network overview with traffic trends, exit health and topology" width="100%" />
 
-*Redesigned v4.6 native macOS console: Bento KPI cards, live top-bar speed & exit latency pills, blueprint traffic topology, and real-time health monitoring.*
+*The v4.7.1 macOS console with sample traffic. Follow a device through the gateway to its exit.*
 
 </div>
 
 ---
+
+## What's new in [v4.7.1](docs/releases/v4.7.1.md)
+
+- **Switch several services together.** Create an upstream group such as `ai` and point selected rules at `proxy:ai`. New connections follow the active member. Disabling the group sends matching traffic to the primary proxy.
+- **Preview rules before applying them.** The macOS rule library offers 13 optional service presets with 35 entries. It shows which entries already match an earlier rule and adds only missing ones to your draft. Upgrading leaves these presets off.
+- **Find out why a request took a particular route.** Inspect the device policy and recent connections, then check the global order in the rule editor. Press `⌘K` to jump between tools.
 
 ## Why LAN Proxy Gateway?
 
@@ -126,37 +132,39 @@ flowchart TD
 
 ## Interface Showcase
 
-Built with native SwiftUI in `v4.6`, featuring layered surfaces, top accent highlights, Bento KPI cards, 5 built-in themes (**Graphite, Midnight, Light, Ocean, Cream**), and `⌘1–⌘5` / `⌘R` keyboard shortcuts:
+These screenshots use sample data. Press `⌘1` through `⌘5` to switch pages, `⌘K` to search and `⌘R` to refresh. Rule drafts survive page and theme changes.
+
+In the GitHub example, an existing direct rule for `github.com` stays in place. Only `githubusercontent.com` and `githubassets.com` enter the draft. Review the changes and apply the rules when ready.
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/images/v4.6/02-overview-midnight.png" alt="Midnight Theme Network Overview" /><br />
-      <sub><b>Midnight Theme</b> · Bento KPI cards, gradient throughput sparkline & blueprint topology</sub>
+      <img src="docs/images/v4.7.1/rules.png" alt="Rules · Check priority and review changes" /><br />
+      <sub>Rules · Check priority and review changes</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/images/v4.6/03-devices-gateway.png" alt="Device Access and PS5 Guide" /><br />
-      <sub><b>Device Access</b> · 3-mode comparison, PS5/Switch/Phone guides & inline device policy switchers</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/images/v4.6/04-devices-pac-qr.png" alt="PAC QR Code Setup" /><br />
-      <sub><b>Automatic PAC Proxy</b> · Native CoreImage QR code for instant mobile setup</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/images/v4.6/05-connections.png" alt="Live Traffic Connections" /><br />
-      <sub><b>Connections</b> · Pause-refresh freeze, first-response latency (ms), colored pills & right-click routing</sub>
+      <img src="docs/images/v4.7.1/library.png" alt="Preset library · Preview skipped and new domains" /><br />
+      <sub>Preset library · Preview skipped and new domains</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/images/v4.6/06-rules.png" alt="Routing Rules Editor" /><br />
-      <sub><b>Rules & Auto-Learning</b> · Grouped rules, diff/three-way merge & batch accept/undo</sub>
+      <img src="docs/images/v4.7.1/upstreams.png" alt="Upstream groups · Choose a member or test the group" /><br />
+      <sub>Upstream groups · Choose a member or test the group</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/images/v4.6/07-settings.png" alt="Settings and Diagnostics Center" /><br />
-      <sub><b>Settings & Diagnostics</b> · Failover policy, Host TUN coexistence, NAT check & filtered live logs</sub>
+      <img src="docs/images/v4.7.1/devices.png" alt="Devices · Check policy and recent connections" /><br />
+      <sub>Devices · Check policy and recent connections</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/images/v4.7.1/connections.png" alt="Connections · Filter by result, device and exit" /><br />
+      <sub>Connections · Filter by result, device and exit</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/images/v4.7.1/settings.png" alt="Settings · Configure failover and local access" /><br />
+      <sub>Settings · Configure failover and local access</sub>
     </td>
   </tr>
 </table>
@@ -182,7 +190,7 @@ Open [**GitHub Releases (Latest)**](https://github.com/Tght1211/lan-proxy-gatewa
 ### Step 2: Configure Your Upstream Proxy (30 seconds)
 
 1. Launch **LAN Proxy Gateway.app** and complete the administrator prompt on first core start.
-2. In **Overview (`⌘1`)**, click **Edit Proxy Source** and enter your local proxy (Clash Verge / Mihomo / sing-box), e.g., `HTTP` or `SOCKS5` at `127.0.0.1:7897`.
+2. In **Overview (`⌘1`)**, scroll to the proxy exit, click **Configure Proxy Source** or **Edit Proxy Source** and enter your local proxy (Clash Verge / Mihomo / sing-box), e.g., `HTTP` or `SOCKS5` at `127.0.0.1:7897`.
 3. Click **Test Proxy**, then **Apply**.
 4. **Using Clash Verge / Mihomo TUN mode on your Mac?** Keep it **ON** — `v4.6.2+` automatically detects the host `utun` interface and shifts its runtime Fake-IP range to `198.19.0.0/16` with zero extra configuration.
 

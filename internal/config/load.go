@@ -237,6 +237,33 @@ func Normalize(cfg *Config) {
 			u.Via = UpstreamViaDirect
 		}
 	}
+	for i := range cfg.Egress.UpstreamGroups {
+		g := &cfg.Egress.UpstreamGroups[i]
+		g.Name = strings.ToLower(strings.TrimSpace(g.Name))
+		if g.Enabled == nil {
+			g.Enabled = BoolPtr(true)
+		}
+		g.Active = strings.ToLower(strings.TrimSpace(g.Active))
+		seen := make(map[string]struct{}, len(g.Members))
+		dedup := make([]string, 0, len(g.Members))
+		for _, m := range g.Members {
+			m = strings.ToLower(strings.TrimSpace(m))
+			if m == "" {
+				continue
+			}
+			if _, ok := seen[m]; ok {
+				continue
+			}
+			seen[m] = struct{}{}
+			dedup = append(dedup, m)
+		}
+		g.Members = dedup
+		if len(g.Members) == 0 {
+			g.Active = ""
+		} else if g.Active == "" {
+			g.Active = g.Members[0]
+		}
+	}
 	for i := range cfg.Routing.Rules {
 		cfg.Routing.Rules[i].Type = strings.ToLower(strings.TrimSpace(cfg.Routing.Rules[i].Type))
 		cfg.Routing.Rules[i].Value = strings.ToLower(strings.Trim(strings.TrimSpace(cfg.Routing.Rules[i].Value), "."))
@@ -329,6 +356,31 @@ func Validate(cfg *Config) error {
 			return fmt.Errorf("egress.upstreams[%s].via 必须是 direct/proxy，当前: %q", u.Name, u.Via)
 		}
 	}
+	groupNames := make(map[string]struct{}, len(cfg.Egress.UpstreamGroups))
+	for i, g := range cfg.Egress.UpstreamGroups {
+		if !IsValidUpstreamName(g.Name) {
+			return fmt.Errorf("egress.upstream_groups[%d].name 不合法: %q（仅允许小写字母、数字、-、_，且不能使用保留名）", i, g.Name)
+		}
+		if _, dup := groupNames[g.Name]; dup {
+			return fmt.Errorf("egress.upstream_groups 存在重复分组名: %q", g.Name)
+		}
+		if _, clash := upstreamNames[g.Name]; clash {
+			return fmt.Errorf("egress.upstream_groups[%s] 与扩展节点同名，请使用不同代号", g.Name)
+		}
+		groupNames[g.Name] = struct{}{}
+		memberSet := make(map[string]struct{}, len(g.Members))
+		for _, m := range g.Members {
+			if _, exists := upstreamNames[m]; !exists {
+				return fmt.Errorf("egress.upstream_groups[%s] 引用了不存在的扩展节点: %q", g.Name, m)
+			}
+			memberSet[m] = struct{}{}
+		}
+		if g.Active != "" {
+			if _, ok := memberSet[g.Active]; !ok {
+				return fmt.Errorf("egress.upstream_groups[%s].active 必须是组内成员: %q", g.Name, g.Active)
+			}
+		}
+	}
 	for _, port := range []struct {
 		name string
 		v    int
@@ -384,9 +436,12 @@ func Validate(cfg *Config) error {
 				if _, exists := upstreamNames[name]; exists {
 					continue
 				}
-				return fmt.Errorf("routing.rules[%d].action 引用了不存在的扩展节点: %q", i, name)
+				if _, exists := groupNames[name]; exists {
+					continue
+				}
+				return fmt.Errorf("routing.rules[%d].action 引用了不存在的扩展节点或节点组: %q", i, name)
 			}
-			return fmt.Errorf("routing.rules[%d].action 必须是 proxy/direct/reject 或 proxy:<节点名>", i)
+			return fmt.Errorf("routing.rules[%d].action 必须是 proxy/direct/reject 或 proxy:<节点或组名>", i)
 		}
 	}
 	return nil

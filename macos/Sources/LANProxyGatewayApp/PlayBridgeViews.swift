@@ -118,7 +118,7 @@ struct PlayBridgeView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     header
-                    if model.coreUpgradeRecommended { CoreCompatibilityBar() }
+                    if model.snapshot.issue != nil { GatewayReadBanner() }
                     switch currentPage {
                     case .hotspot: dashboard
                     case .devices: deviceList

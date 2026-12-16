@@ -99,9 +99,31 @@ type GatewayConfig struct {
 
 // EgressConfig decides where relayed traffic exits.
 type EgressConfig struct {
-	Mode      string          `yaml:"mode"` // direct | proxy
-	Proxy     ProxyConfig     `yaml:"proxy"`
-	Upstreams []NamedUpstream `yaml:"upstreams,omitempty"`
+	Mode           string          `yaml:"mode"` // direct | proxy
+	Proxy          ProxyConfig     `yaml:"proxy"`
+	Upstreams      []NamedUpstream `yaml:"upstreams,omitempty"`
+	UpstreamGroups []UpstreamGroup `yaml:"upstream_groups,omitempty"`
+}
+
+// UpstreamGroup groups named upstreams under a single routing action
+// ("proxy:<group>"). Switching Active changes which member serves all rules
+// targeting this group; setting Enabled=false actively degrades traffic
+// straight back to the previous hop (primary proxy) without dialing any
+// chained node.
+type UpstreamGroup struct {
+	Name    string   `yaml:"name" json:"name"`
+	Enabled *bool    `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	Active  string   `yaml:"active,omitempty" json:"active,omitempty"`
+	Members []string `yaml:"members,omitempty" json:"members,omitempty"`
+}
+
+// IsEnabled reports whether this group actively routes to its selected member.
+// Omitted defaults to true so hand-written YAML remains active.
+func (g UpstreamGroup) IsEnabled() bool {
+	if g.Enabled != nil {
+		return *g.Enabled
+	}
+	return true
 }
 
 // ProxyConfig is the primary upstream proxy used when Mode=proxy.
@@ -217,8 +239,8 @@ type RuntimeConfig struct {
 // Default returns the recommended v4 configuration.
 func Default() *Config {
 	return &Config{
-		Version:   Version,
-		Routing:   RoutingConfig{Rules: DefaultRoutingRules()},
+		Version: Version,
+		Routing: RoutingConfig{Rules: DefaultRoutingRules()},
 		HTTPProxy: HTTPProxyConfig{
 			Enabled:          true,
 			Port:             17894,

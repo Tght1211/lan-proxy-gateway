@@ -5,7 +5,6 @@ import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
-    @State private var category = "features"
     @State private var logFilter = ""
     @State private var logLevel = "ALL"
     @State private var paused = false
@@ -15,6 +14,7 @@ struct SettingsView: View {
         let source = paused ? frozenLog : model.logText
         let lines = source.components(separatedBy: .newlines)
         return lines.filter { line in
+            guard !line.isEmpty else { return false }
             let levelMatches: Bool = {
                 switch logLevel {
                 case "ERROR":
@@ -37,29 +37,20 @@ struct SettingsView: View {
         }
     }
 
-    private var displayedLog: String {
-        let joined = displayedLogLines.joined(separator: "\n")
-        return joined.isEmpty ? "（当前筛选条件下没有匹配的日志行）" : joined
-    }
+    @State private var followsTail = true
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            StudioTabs(title: "设置分类", selection: $category, items: [
-                ("features", "功能与接入", "settings"),
-                ("diagnostics", "网络诊断", "activity"),
-                ("general", "外观与通用", "desktopcomputer"),
-                ("updates", "版本与更新", "arrow.clockwise"),
-                ("agent", "CLI 与 Agent", "server.rack"),
-                ("logs", "实时日志", "list.bullet.rectangle")
-            ]).padding(.horizontal, 22).padding(.top, 16)
-
-            if category == "logs" {
+        HStack(spacing: 0) {
+            WorkspaceRail(section: .settings, selection: $model.settingsCategory)
+            if model.settingsCategory == "logs" {
                 logsFullHeightView
+                    .padding(.top, 18)
                     .padding(.horizontal, 22)
                     .padding(.bottom, 22)
             } else {
                 ScrollPage {
-                    switch category {
+                    settingsHeading
+                    switch model.settingsCategory {
                     case "features":
                         featuresSection
                     case "diagnostics":
@@ -71,36 +62,63 @@ struct SettingsView: View {
                     default:
                         agentSection
                     }
-                }
+                }.id(model.settingsCategory)
             }
         }
-        .task { model.updateServiceStatus(); model.reloadLog(); await model.refreshHotspot() }
-        .onChange(of: category) { value in
+        .task {
+            model.updateServiceStatus()
+            if model.settingsCategory == "logs" { model.reloadLog() }
+            await model.refreshHotspot()
+        }
+        .onChange(of: model.settingsCategory) { value in
             if value == "updates", model.updateStatus == nil { model.checkForUpdates() }
             if value == "logs" { model.reloadLog() }
+        }
+    }
+
+    private var settingsHeading: some View {
+        let target = ConsoleDestination.all.first { $0.section == .settings && $0.tab == model.settingsCategory }
+        return WorkspaceTitle(title: target?.title ?? "设置", detail: "") {
+            switch model.settingsCategory {
+            case "features":
+                StudioTag(text: model.status == nil ? "未读取配置" : model.status?.accessMode == "hotspot" ? "Wi-Fi 热点" : "局域网旁路由")
+            case "general":
+                StudioTag(text: Theme.palette.name)
+            case "agent":
+                Text("命令行与自动化工具").foregroundStyle(Theme.muted)
+            case "logs":
+                StudioTag(text: paused ? "已暂停" : "跟踪日志", tint: paused ? Theme.yellow : Theme.cyan)
+            default: EmptyView()
+            }
         }
     }
 
     private var featuresSection: some View {
         Group {
             Panel(accent: Theme.cyan) {
-                SettingsRow(title: "代理故障兜底策略", detail: "上游代理宕机或不可达时的全局处理方式，保存后立即生效") {
-                    StudioSelect(
-                        title: "代理故障兜底策略",
-                        selection: Binding(
-                            get: { model.proxyFailAction },
-                            set: { action in Task { await model.setProxyFailAction(action) } }
-                        ),
-                        options: [
-                            ("direct", "自动切换直连（不断网 · 推荐）"),
-                            ("reject", "拒绝连接（防止直连泄漏）"),
-                            ("keep-proxy", "保持代理（不自动回退）")
-                        ]
-                    )
-                    .frame(width: 225)
-                    .disabled(model.isBusy || !model.isConfigured)
+                HStack(spacing: 14) {
+                    Image(systemName: "shield.lefthalf.filled").font(.system(size: 24)).foregroundStyle(Theme.cyan)
+                        .frame(width: 48, height: 48).background(Theme.soft, in: RoundedRectangle(cornerRadius: 14))
+                    SettingsRow(title: "主代理不可用时", detail: "全局故障策略，切换后立即生效") {
+                        StudioSelect(
+                            title: "代理故障兜底策略",
+                            selection: Binding(
+                                get: { model.proxyFailAction },
+                                set: { action in Task { await model.setProxyFailAction(action) } }
+                            ),
+                            options: [
+                                ("direct", "自动切换直连"),
+                                ("reject", "拒绝连接（防止直连泄漏）"),
+                                ("keep-proxy", "保持代理（不自动回退）")
+                            ]
+                        )
+                        .frame(width: 225)
+                        .disabled(model.isBusy || !model.isConfigured)
+                    }
                 }
-                Divider()
+            }
+            Panel {
+                Label("网关接入", systemImage: "network").font(.headline).foregroundStyle(Theme.cyan)
                 SettingsRow(title: "热点流量接管", detail: model.hotspotControlDetail) {
                     Toggle("热点流量接管", isOn: Binding(get: { model.hotspot?.enabled == true }, set: { enabled in
                         Task { await model.configureHotspot(enabled ? "enable" : "disable") }
@@ -112,7 +130,7 @@ struct SettingsView: View {
                         Task { await model.configureHotspot("use-lan") }
                     }.disabled(model.status?.accessMode != "hotspot" || model.isBusy)
                 }
-                Text("当前核心的热点接管与静态网关接管使用同一套转发模式；HTTP / PAC 可同时开启。")
+                Text("热点和静态网关共用转发模式。两种模式都支持同时开启 HTTP / PAC。")
                     .font(.caption).foregroundStyle(Theme.muted)
             }
             LANHTTPProxySettingsPanel()
@@ -124,11 +142,7 @@ struct SettingsView: View {
             Panel(accent: model.isProxyDown ? Theme.coral : Theme.lime) {
                 VStack(alignment: .leading, spacing: 16) {
                     HStack {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("网关运行健康体检").font(.system(size: 14, weight: .semibold))
-                            Text("实时检查转发状态、核心子组件与出口熔断记录，可一键导出诊断摘要")
-                                .font(.caption).foregroundStyle(Theme.muted)
-                        }
+                        NetworkGlobalHealthSummary().frame(maxWidth: 370)
                         Spacer()
                         Button {
                             Task { await model.refresh(silent: false) }
@@ -155,8 +169,8 @@ struct SettingsView: View {
                         )
                         diagTile(
                             title: "代理出口",
-                            value: model.isProxyDown ? "熔断降级中" : (model.isProxyHealthy == true ? "健康" : (st?.egress == "direct" ? "直连模式" : "待检测")),
-                            ok: !model.isProxyDown && (model.isProxyHealthy != false)
+                            value: model.isProxyDown ? model.snapshot.policy.label : (st?.egress == "direct" ? "直连模式" : model.isProxyHealthy.map { $0 ? "探测正常" : "探测失败" } ?? "待检测"),
+                            ok: model.isProxyHealthy
                         )
                         diagTile(
                             title: "DNS 分流",
@@ -174,7 +188,7 @@ struct SettingsView: View {
                         Divider()
                         VStack(alignment: .leading, spacing: 8) {
                             Text("核心子组件状态").font(.caption.weight(.semibold)).foregroundStyle(Theme.muted)
-                            HStack(spacing: 10) {
+                            StatusChipFlowLayout(spacing: 8, rowSpacing: 6) {
                                 ForEach(components) { comp in
                                     let healthy = comp.running && comp.crashes == 0
                                     let tint = comp.running ? (comp.crashes > 0 ? Theme.yellow : Theme.lime) : Theme.coral
@@ -191,7 +205,6 @@ struct SettingsView: View {
                                     .overlay(RoundedRectangle(cornerRadius: 6).stroke(tint.opacity(0.3), lineWidth: 0.8))
                                     .clipShape(RoundedRectangle(cornerRadius: 6))
                                 }
-                                Spacer(minLength: 0)
                             }
                         }
                     }
@@ -237,12 +250,25 @@ struct SettingsView: View {
                         }
                         if !eh.failureStats.isEmpty {
                             VStack(alignment: .leading, spacing: 6) {
-                                Text("近期直连异常聚合（Top 6）").font(.caption.weight(.semibold)).foregroundStyle(Theme.muted)
+                                HStack {
+                                    Text("近期直连异常").font(.headline)
+                                    Spacer()
+                                    Text("按目标汇总，最多 6 项").font(.caption).foregroundStyle(Theme.muted)
+                                }
+                                Text("出口探测正常时，个别目标仍可能超时。可复制地址到「流量记录」搜索。")
+                                    .font(.caption).foregroundStyle(Theme.muted)
                                 ForEach(Array(eh.failureStats.prefix(6))) { stat in
                                     HStack(spacing: 8) {
                                         Circle().fill(stat.alerting ? Theme.coral : Theme.yellow).frame(width: 6, height: 6)
                                         Text(stat.device).font(.system(size: 11, design: .monospaced)).foregroundStyle(Theme.muted)
-                                        Text(stat.host).font(.system(size: 11.5, design: .monospaced)).lineLimit(1)
+                                        Text(stat.host).font(.system(size: 11.5, design: .monospaced))
+                                            .lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(stat.host)
+                                        CopyButton(value: stat.host, label: "目标地址")
+                                        if let date = stat.lastAt {
+                                            Text(date.formatted(date: .omitted, time: .standard))
+                                                .font(.caption.monospacedDigit()).foregroundStyle(Theme.muted)
+                                                .help(date.formatted())
+                                        }
                                         Spacer()
                                         Text(stat.reason).font(.caption2).foregroundStyle(Theme.muted).lineLimit(1)
                                         Text("\(stat.count) 次").font(.system(size: 11, weight: .semibold, design: .monospaced)).foregroundStyle(Theme.yellow)
@@ -258,15 +284,15 @@ struct SettingsView: View {
         }
     }
 
-    private func diagTile(title: String, value: String, ok: Bool) -> some View {
+    private func diagTile(title: String, value: String, ok: Bool?) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 5) {
-                Circle().fill(ok ? Theme.lime : Theme.yellow).frame(width: 6, height: 6)
+                Circle().fill(ok.map { $0 ? Theme.lime : Theme.yellow } ?? Theme.muted).frame(width: 6, height: 6)
                 Text(title).font(.caption).foregroundStyle(Theme.muted)
             }
             Text(value)
                 .font(.system(size: 13.5, weight: .semibold, design: .monospaced))
-                .foregroundStyle(ok ? Theme.text : Theme.yellow)
+                .foregroundStyle(ok == false ? Theme.yellow : Theme.text)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
         }
@@ -308,27 +334,12 @@ struct SettingsView: View {
             Panel(accent: Theme.cyan) {
                 VStack(alignment: .leading, spacing: 18) {
                     HStack(spacing: 16) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .fill(
-                                    LinearGradient(
-                                        colors: [Theme.cyan, Theme.cyan.opacity(0.62)],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    )
-                                )
-                                .shadow(color: Theme.cyan.opacity(0.32), radius: 10, y: 4)
-                            StudioIcon("point.3.connected.trianglepath.dotted")
-                                .frame(width: 28, height: 28)
-                                .foregroundStyle(Theme.canvas)
-                        }
-                        .frame(width: 54, height: 54)
-
+                        GatewayArtwork().frame(width: 148, height: 104)
                         VStack(alignment: .leading, spacing: 5) {
                             HStack(spacing: 8) {
                                 Text("LAN Proxy Gateway")
                                     .font(.system(size: 18, weight: .bold))
-                                Text("v\(model.appVersion)")
+                                Text(model.buildVersion.value.map { "v\($0)" } ?? "开发版")
                                     .font(.system(size: 11, weight: .semibold, design: .monospaced))
                                     .foregroundStyle(Theme.cyan)
                                     .padding(.horizontal, 8)
@@ -403,7 +414,7 @@ struct SettingsView: View {
                             Image(systemName: "cpu").foregroundStyle(Theme.cyan)
                             Text("后台核心引擎").font(.system(size: 13, weight: .semibold))
                         }
-                        Text(model.isRunning ? "运行中 · Schema v\(model.stats?.schemaVersion ?? 3)" : "当前已停止")
+                        Text(model.snapshot.summary + (model.stats?.schemaVersion.map { " · Schema v\($0)" } ?? ""))
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(model.isRunning ? Theme.lime : Theme.muted)
                         Text("/usr/local/bin/gateway")
@@ -469,9 +480,12 @@ struct SettingsView: View {
 
     private var agentSection: some View {
         Group {
-            Panel {
-                SettingsRow(title: "命令行工具", detail: "/usr/local/bin/gateway") {
-                    Button(model.isInstallingCLI ? "安装中…" : "安装 CLI") { model.installCLI() }.disabled(model.isInstallingCLI)
+            Panel(accent: Theme.upload) {
+                HStack(spacing: 16) {
+                    Image(systemName: "terminal.fill").font(.system(size: 32)).foregroundStyle(Theme.upload)
+                    SettingsRow(title: "命令行工具", detail: "/usr/local/bin/gateway") {
+                        Button(model.isInstallingCLI ? "安装中…" : "安装 CLI") { model.installCLI() }.disabled(model.isInstallingCLI)
+                    }
                 }
                 if model.cliNeedsCoreRestart {
                     SettingsRow(title: "新版核心已安装", detail: "重启后使用新版；已连接设备会短暂断网") {
@@ -484,44 +498,56 @@ struct SettingsView: View {
     }
 
     private var logsFullHeightView: some View {
-        Panel(fillHeight: true) {
+        let lines = displayedLogLines
+        let visibleText = lines.joined(separator: "\n")
+        return VStack(alignment: .leading, spacing: 18) {
+            settingsHeading
+            logConsole(lines: lines, visibleText: visibleText)
+        }
+    }
+
+    private func logConsole(lines: [String], visibleText: String) -> some View {
+        Panel(fillHeight: true, padding: 16, accent: Theme.blue) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 10) {
-                    Text("运行日志").font(.headline)
-                    HStack(spacing: 4) {
-                        logLevelChip("ALL", "全部", Theme.cyan)
-                        logLevelChip("WARN", "WARN+", Theme.yellow)
-                        logLevelChip("ERROR", "ERROR", Theme.coral)
-                    }
+                    ConsoleSearch(placeholder: "在日志中查找", text: $logFilter)
+                        .frame(maxWidth: 340)
+                    logLevelChip("ALL", "全部", Theme.cyan)
+                    logLevelChip("WARN", "警告及以上", Theme.yellow)
+                    logLevelChip("ERROR", "错误", Theme.coral)
                     Spacer()
-                    TextField("搜索关键字…", text: $logFilter)
-                        .textFieldStyle(StudioFieldStyle())
-                        .frame(width: 210)
-                    Button(paused ? "继续更新" : "暂停") {
+                    Toggle("跟随最新", isOn: $followsTail).toggleStyle(.checkbox)
+                    Button(paused ? "继续更新" : "暂停更新") {
                         if !paused { frozenLog = model.logText }
                         paused.toggle()
-                    }
-                    .buttonStyle(StudioButtonStyle())
-                    Button("刷新") { model.reloadLog() }
-                        .buttonStyle(StudioButtonStyle())
-                        .disabled(paused)
-                    CopyButton(value: displayedLog, label: "当前可见日志", compact: false)
-                    Button("访达显示") { model.revealLog() }
-                        .buttonStyle(StudioButtonStyle())
-                        .disabled(model.status?.logFile == nil)
+                    }.buttonStyle(StudioButtonStyle(primary: paused))
                 }
-                HStack {
+                HStack(spacing: 12) {
+                    Image(systemName: "terminal.fill").foregroundStyle(Theme.cyan)
                     Text(model.status?.logFile ?? "等待日志地址")
-                        .font(.caption.monospaced())
-                        .foregroundStyle(Theme.muted)
-                        .textSelection(.enabled)
+                        .font(.caption.monospaced()).foregroundStyle(Theme.muted)
+                        .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                        .help(model.status?.logFile ?? "")
                     Spacer()
-                    Text("\(displayedLogLines.count) 行\(paused ? " · 已暂停" : "")")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(paused ? Theme.yellow : Theme.muted)
+                    Text("\(lines.count) 行\(paused ? " · 已暂停" : "")")
+                        .font(.caption.monospacedDigit()).foregroundStyle(paused ? Theme.yellow : Theme.muted)
+                    Button("刷新") { model.reloadLog() }.disabled(paused)
+                    CopyButton(value: visibleText, label: "当前可见日志", compact: false)
+                    Button("在访达中显示") { model.revealLog() }.disabled(model.status?.logFile == nil)
                 }
                 Divider()
-                LiveLogView(text: displayedLog)
+                if lines.isEmpty {
+                    VStack(spacing: 12) {
+                        if logLevel != "ALL" || !logFilter.isEmpty {
+                            EmptyTelemetry(icon: "magnifyingglass", text: "没有匹配的日志")
+                            Button("清除筛选") { logFilter = ""; logLevel = "ALL" }
+                        } else {
+                            EmptyTelemetry(icon: "text.alignleft", text: "暂时没有日志")
+                        }
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    LiveLogView(text: visibleText, followsTail: followsTail && !paused)
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
@@ -543,6 +569,8 @@ struct SettingsView: View {
 
 struct LiveLogView: View {
     let text: String
+    var followsTail = true
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
     private let bottomID = "log-bottom"
 
     var body: some View {
@@ -562,8 +590,9 @@ struct LiveLogView: View {
                     }
                     .frame(minWidth: geo.size.width, alignment: .topLeading)
                 }
-                .onAppear { scrollToBottom(proxy, animated: false) }
-                .onChange(of: text) { _ in scrollToBottom(proxy, animated: true) }
+                .onAppear { if followsTail { scrollToBottom(proxy, animated: false) } }
+                .onChange(of: followsTail) { if $0 { scrollToBottom(proxy, animated: false) } }
+                .onChange(of: text) { _ in if followsTail { scrollToBottom(proxy, animated: !reducedMotion) } }
             }
         }
         .frame(minHeight: 240, maxHeight: .infinity)

@@ -6,7 +6,9 @@ import Foundation
         testPagingAndStableIndices()
         testEmptyGroupsAndClamping()
         testInterleavedOrderAndTextRoundTrip()
+        testTextValidation()
         testPresetReinsertion()
+        testOptionalServicesAndPriority()
         testDiffAndMoves()
         testMergeLearningAndDraft()
         testConflictsAndResolution()
@@ -33,6 +35,18 @@ import Foundation
         let order = RoutingDraftOrder.replacingSlots(original.map(\.id), with: [original[2].id, original[0].id])
         precondition(order == [original[2].id, original[1].id, original[0].id, original[3].id])
     }
+    static func testTextValidation() {
+        let valid = parseRuleLines("# == 分组: A==B ==\r\nDOMAIN,a.example,PROXY:AI # 自动学习\r\nDOMAIN，b.example，BLOCK\nDOMAIN,c.example\nIP-CIDR,10.0.0.0/8,DIRECT,no-resolve")
+        precondition(valid.skipped.isEmpty && valid.rules.map(\.action) == ["proxy:ai", "reject", "proxy", "direct"])
+        precondition(valid.rules.first?.learned == true && valid.rules.first?.group == "A==B")
+        precondition(RoutingRuleComparison.same(valid.rules, parseRuleLines(serializeRuleLines(valid.rules)).rules))
+        for line in ["DOMAIN,,DIRECT", "DOMAIN,a,", "DOMAIN,a,DIRCT", "DOMAIN,a,PROXY:",
+                     "DOMAIN,a,PROXY:all", "DOMAIN,a,PROXY:bad name", "DOMAIN,a,PROXY,REJECT"] {
+            let result = parseRuleLines("# header\n\n" + line)
+            precondition(result.rules.isEmpty && result.skipped.count == 1 && result.skipped[0].contains("第 3 行"))
+        }
+    }
+
     static func testPresetReinsertion() {
         let preset = [rule("preset.example")]
         var draft = RoutingPresetInsertion.rules(preset, excluding: [])
@@ -45,6 +59,48 @@ import Foundation
         precondition(ordered.map(\.value) == ["edited.example", "preset.example"])
         precondition(Set(ordered.map(\.id)).count == 2)
         precondition(RoutingRuleComparison.changes(from: [], to: ordered).count == 2)
+    }
+
+    static func testOptionalServicesAndPriority() {
+        let presets = RuleGroupPreset.optional
+        let templates = presets.flatMap(\.rules)
+        precondition(Set(presets.map(\.name)).count == presets.count)
+        precondition(presets.allSatisfy { p in
+            !p.rules.isEmpty && p.rules.allSatisfy {
+                $0.group == p.name && !$0.learned && $0.action == "proxy" &&
+                ["domain", "domain-suffix"].contains($0.type) && $0.value.contains(".")
+            }
+        })
+        precondition(RoutingCoverage(templates).overlaps.isEmpty)
+        let inserted = RoutingPresetInsertion.rules(templates, excluding: [])
+        precondition(inserted.count == 35 && Set(inserted.map(\.id)).isDisjoint(with: templates.map(\.id)))
+        precondition(RoutingPresetInsertion.rules(templates, excluding: inserted).isEmpty)
+        let apple = presets.first { $0.name.contains("Apple") }!
+        precondition(apple.rules.allSatisfy { $0.type == "domain" })
+
+        let earlier = RoutingRule(type: "domain-suffix", value: " Example.ORG. ", action: "proxy:work", group: "Work")
+        let later = RoutingRule(type: "domain", value: "cdn.example.org", action: "direct", learned: true)
+        let nested = RoutingRule(type: "domain-suffix", value: "cdn.example.org", action: "reject")
+        let local = RoutingRule(type: "src-ip", value: "192.0.2.1", action: "direct")
+        let draft = [local, earlier, later, nested]
+        let coverage = RoutingCoverage(draft)
+        precondition(coverage.overlaps.map(\.later.number) == [3, 4])
+        precondition(coverage.overlaps.allSatisfy { $0.first.number == 2 && $0.differentExit })
+        precondition(coverage.covering(rule("IMAGE.CDN.example.org."))?.rule.id == earlier.id)
+        precondition(coverage.covering(rule("notexample.org")) == nil)
+        precondition(RoutingCoverage([later]).covering(nested) == nil)
+        precondition(RoutingCoverage([later, earlier]).overlaps.isEmpty)
+        precondition(RoutingCoverage([later, earlier]).covering(later)?.rule.id == later.id)
+        let input = [rule("cdn.example.org"), rule("new.example"), rule("NEW.EXAMPLE.")]
+        let preview = coverage.preview(input)
+        precondition(preview.map { $0.prior?.number } == [2, nil, 5])
+        let result = draft + RoutingPresetInsertion.rules(input, excluding: draft)
+        precondition(result.count == 5 && result.last?.value == "new.example")
+        precondition(Array(result.prefix(draft.count)) == draft)
+        precondition(result[2].learned && result[1].action == "proxy:work")
+        precondition(RoutingRuleComparison.changes(from: draft, to: result).map(\.kind) == ["新增"])
+        let mixed = RoutingRule(type: "ip-cidr", value: "192.0.2.1/32", action: "direct")
+        precondition(RoutingCoverage([local, mixed]).overlaps.isEmpty)
     }
 
     static func testDiffAndMoves() {

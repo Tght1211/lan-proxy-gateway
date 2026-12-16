@@ -1,6 +1,14 @@
 import Foundation
 @main struct NetworkPresentationTests {
     static func main() throws {
+        let targets = ConsoleDestination.all
+        precondition(Set(targets.map(\.id)).count == targets.count)
+        precondition(Set(targets.map(\.section)) == Set(AppSection.allCases))
+        precondition(ConsoleDestination.matching("  ").map(\.id) == targets.map(\.id))
+        precondition(ConsoleDestination.matching("  pAc   二维码 ").map(\.tab) == ["pac"])
+        precondition(ConsoleDestination.matching("设置 日志").map(\.tab) == ["logs"])
+        precondition(ConsoleDestination.matching("规则 链式").map(\.tab) == ["upstreams"])
+        precondition(ConsoleDestination.matching("不存在的页面").isEmpty)
         let now = Date(timeIntervalSinceReferenceDate: 100_000)
         func device(_ total: Int, seen: Int, traffic: Int? = nil) throws -> UsageAggregate {
             let stamp = traffic.map { ",\"last_traffic_at\":\($0)" } ?? ""
@@ -37,6 +45,14 @@ import Foundation
             try JSONDecoder().decode(UsageAggregate.self, from: Data("{\"name\":\"\(address)\",\"up\":10,\"down\":20,\"connections\":1,\"last_seen\":0}".utf8))
         }
         let topologyDevices = try [topologyDevice("192.168.2.10"), topologyDevice("192.168.2.5"), topologyDevice("192.168.2.4")]
+        var selection = DeviceSelection()
+        precondition(selection.current(in: []) == nil)
+        selection.address = selection.current(in: topologyDevices)?.name
+        precondition(selection.current(in: topologyDevices.reversed())?.name == topologyDevices[0].name)
+        precondition(selection.current(in: Array(topologyDevices.dropFirst())) == nil)
+        selection.address = topologyDevices[2].name
+        precondition(selection.current(in: topologyDevices)?.name == topologyDevices[2].name)
+
         let topologyOrder = NetworkTopologyLayout.orderedDevices(topologyDevices, inactive: ["192.168.2.4"])
         precondition(topologyOrder.map(\.name) == ["192.168.2.5", "192.168.2.10", "192.168.2.4"], "active devices use stable numeric IP ordering; inactive devices remain last")
         precondition(NetworkTopologyLayout.orderedDevices(Array(topologyDevices.reversed()), inactive: ["192.168.2.4"]).map(\.name) == topologyOrder.map(\.name), "traffic polling cannot reorder topology nodes")
@@ -121,6 +137,17 @@ import Foundation
         for outcome in ["活跃", "等待响应", "成功", "无数据", "失败", "拒绝", "出口回退"] {
             precondition(list.counts[outcome] == 1, "outcome and fallback counts are accumulated once")
         }
+        precondition(list.frequentFailure == nil)
+        let failures = try JSONDecoder().decode([ConnectionInfo].self, from: Data("""
+        [
+          {"id":7,"src_ip":"a","dst_host":"same.example","started_at":100000,"status":"dial_failed"},
+          {"id":8,"src_ip":"b","dst_host":"same.example","started_at":100000,"status":"dial_failed"},
+          {"id":9,"src_ip":"a","dst_host":"same.example","started_at":100000,"status":"rejected","rejected":true}
+        ]
+        """.utf8))
+        let frequent = ConnectionListProjection(records: failures, filter: .init(outcome: "失败"))
+        precondition(frequent.frequentFailure?.host == "same.example" && frequent.frequentFailure?.count == 2)
+        precondition(ConnectionListProjection(records: failures, filter: .init(device: "a")).frequentFailure == nil)
         let successes = ConnectionListProjection(records: listRecords, filter: .init(outcome: "成功"))
         precondition(successes.connections.map(\.id) == [3] && successes.total == 6 && successes.counts == list.counts, "outcome selection cannot change chip counts")
         let proxyList = ConnectionListProjection(records: listRecords, filter: .init(route: "代理"))
@@ -185,14 +212,14 @@ import Foundation
         precondition(independent.conditions == [.unavailable, .healthy] && independent.title == "部分异常")
         precondition(independentStats.health(for: "direct")?.history.last?.latencyMS == 12)
         let bothProbed = try healthStats(exits: "{\"direct\":{\"history\":\(freshProbe)},\"proxy\":{\"history\":\(freshProbe)}}")
-        precondition(NetworkGlobalHealth(stats: bothProbed, proxyConfigured: true, isRunning: true, at: now).title == "全部正常")
+        precondition(NetworkGlobalHealth(stats: bothProbed, proxyConfigured: true, isRunning: true, at: now).title == "出口正常")
         let emptyExits = try healthStats(probes: freshProbe, exits: "{}")
         precondition(NetworkGlobalHealth(stats: emptyExits, proxyConfigured: true, isRunning: true, at: now).healthyCount == 0, "explicit per-exit telemetry must not borrow legacy samples")
         let staleDirect = try healthStats(probes: freshProbe, exits: "{\"direct\":{\"history\":[{\"at\":99960,\"latency_ms\":12,\"ok\":true}]}}")
         precondition(NetworkGlobalHealth.condition(for: "direct", stats: staleDirect, isRunning: true, at: now) == .unknown)
         let allHealthyStats = try healthStats(probes: freshProbe, connections: successfulDirect)
         let allHealthy = NetworkGlobalHealth(stats: allHealthyStats, proxyConfigured: true, isRunning: true, at: now)
-        precondition(allHealthy.title == "全部正常" && allHealthy.healthyCount == 2)
+        precondition(allHealthy.title == "出口正常" && allHealthy.healthyCount == 2)
         let directFailure = "[{\"id\":2,\"started_at\":99999,\"ended_at\":100000,\"status\":\"dial_failed\"}]"
         let partial = NetworkGlobalHealth(stats: try healthStats(probes: freshProbe, connections: directFailure), proxyConfigured: true, isRunning: true, at: now)
         precondition(partial.title == "部分异常" && partial.conditions == [.healthy, .degraded])
@@ -205,11 +232,27 @@ import Foundation
         let rejectedStats = try healthStats(connections: "[{\"id\":3,\"started_at\":100000,\"rejected\":true}]")
         precondition(NetworkGlobalHealth(stats: rejectedStats, proxyConfigured: false, isRunning: true, at: now).conditions == [.unknown])
         let directOnly = NetworkGlobalHealth(stats: try healthStats(connections: successfulDirect), proxyConfigured: false, isRunning: true, at: now)
-        precondition(directOnly.conditions == [.healthy] && directOnly.title == "全部正常")
+        precondition(directOnly.conditions == [.healthy] && directOnly.title == "出口正常")
         let oldStats = try healthStats(connections: "[{\"id\":4,\"started_at\":99000,\"ended_at\":99000,\"down\":10}]")
         precondition(NetworkGlobalHealth(stats: oldStats, proxyConfigured: false, isRunning: true, at: now).healthyCount == 0)
         let futureFailure = try healthStats(connections: "[{\"id\":5,\"started_at\":99999,\"last_traffic_at\":99999,\"ended_at\":100010,\"status\":\"dial_failed\"}]")
         precondition(NetworkGlobalHealth(stats: futureFailure, proxyConfigured: false, isRunning: true, at: now, includeProbe: false).conditions == [.unknown], "history cannot backdate a later failure")
+        for sample in [independentStats, allHealthyStats, rejectedStats, staleStats, futureFailure] {
+            let timeline = NetworkHealthTimeline(stats: sample, proxyConfigured: true, isRunning: true, at: now)
+            precondition(timeline.history.count == 30)
+            for (index, slot) in timeline.history.enumerated() {
+                let when = now.addingTimeInterval(Double(index - 29) * 10)
+                let expected = NetworkGlobalHealth(stats: sample, proxyConfigured: true, isRunning: true, at: when)
+                precondition(slot.conditions == expected.conditions)
+            }
+        }
+        let portDown = try JSONDecoder().decode(RuntimeStats.self, from: Data("""
+        {"egress":"proxy","uptime_sec":1,"relay":{},"health":{"history":[{"at":99989,"latency_ms":10,"ok":true}]},
+         "egress_health":{"proxy_down":true,"since":99995}}
+        """.utf8))
+        let outage = NetworkHealthTimeline(stats: portDown, proxyConfigured: true, isRunning: true, at: now)
+        precondition(outage.current.conditions == [.unavailable, .unknown])
+        precondition(outage.history[28].conditions == [.healthy, .unknown], "do not backdate the port outage")
         let motionStart = NetworkFloatingTextMotion.frame(at: 0)
         let motionMiddle = NetworkFloatingTextMotion.frame(at: 0.5)
         let motionEnd = NetworkFloatingTextMotion.frame(at: 1)
@@ -323,6 +366,27 @@ import Foundation
         precondition(NetworkIngress.resolve(http, hotspot: network) == .http)
         precondition(NetworkIngress.resolve(unknown, hotspot: network) == .unknown)
         precondition(NetworkIngress.resolve(a, hotspot: nil) == .gateway)
+        let address = "device:192.168.2.5"
+        precondition(TopologyRoutes.path(for: a, hotspot: network) == [address, "wifi", "hotspot", "policy", "rules", "direct", "internet"])
+        precondition(TopologyRoutes.path(for: http, hotspot: network) == [address, "http", "lan", "policy", "rules", "direct", "internet"])
+        precondition(TopologyRoutes.path(for: unknown, hotspot: nil) == nil)
+        let blocked = try JSONDecoder().decode(ConnectionInfo.self, from: Data(#"{"id":7,"started_at":0,"src_ip":"192.168.2.7","rejected":true,"via_proxy":true}"#.utf8))
+        let proxied = try JSONDecoder().decode(ConnectionInfo.self, from: Data(#"{"id":8,"started_at":0,"src_ip":"192.168.2.8","via_proxy":true}"#.utf8))
+        let collapsed = Set(["192.168.2.7"])
+        precondition(TopologyRoutes.path(for: blocked, hotspot: nil, collapsed: collapsed) ==
+            ["inactive-devices", "gateway", "lan", "policy", "rules", "reject"])
+        let visible: Set<String> = [address, "inactive-devices", "device:192.168.2.8", "http", "gateway", "lan", "policy", "rules", "direct", "proxy", "internet", "reject", "learning"]
+        let sample = [a, http, unknown, blocked, proxied]
+        let routes = TopologyRoutes(connections: sample, hotspot: nil, visible: visible, collapsed: collapsed, focus: address)
+        precondition(routes.observed.count == 4 && routes.focused.count == 2)
+        precondition(routes.focused.links.contains(TopologyLink("rules", "direct")))
+        precondition(!routes.focused.nodes.contains("proxy") && !routes.focused.nodes.contains("reject"), "shared gateways cannot combine unrelated exits")
+        precondition(!routes.wiring.contains(TopologyLink("reject", "internet")))
+        precondition(routes.wiring.contains(TopologyLink("learning", "rules")) && !routes.observed.nodes.contains("learning"))
+        let missingProxy = TopologyRoutes(connections: sample, hotspot: nil, visible: visible.subtracting(["proxy"]), collapsed: collapsed, focus: nil)
+        precondition(missingProxy.observed.count == 3 && !missingProxy.focused.nodes.contains("device:192.168.2.8"))
+        let noTraffic = TopologyRoutes(connections: [], hotspot: nil, visible: visible, collapsed: [], focus: nil)
+        precondition(!noTraffic.wiring.isEmpty && noTraffic.focused.links.isEmpty)
         precondition(NetworkDomainColor.index("EXAMPLE.COM.") == NetworkDomainColor.index("example.com"))
         for n in 0..<1000 { _ = feed.ingest([try connection(n,start:n)], uptime: Int64(n+10)) }
         precondition(feed.retainedCount <= 512)

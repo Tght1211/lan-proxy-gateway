@@ -9,6 +9,7 @@ struct GatewayStatus: Decodable {
     let egress: String
     let proxy: String?
     let upstreams: [NamedUpstreamStatus]?
+    let upstreamGroups: [UpstreamGroupStatus]?
     let routing: [RoutingRule]?
     let dns: DNSStatus
     let quicBlock: Bool
@@ -24,6 +25,7 @@ struct GatewayStatus: Decodable {
         case httpProxy = "http_proxy"
         case localSystemProxy = "local_system_proxy"
         case configured, running, egress, proxy, upstreams, routing, dns, gateway, ports
+        case upstreamGroups = "upstream_groups"
         case quicBlock = "quic_block"
         case ipv6Policy = "ipv6_policy"
         case proxyFailAction = "proxy_fail_action"
@@ -118,16 +120,75 @@ struct NamedUpstreamInput: Codable, Equatable {
     }
 }
 
+struct UpstreamGroupStatus: Codable, Identifiable, Equatable {
+    let name: String
+    let enabled: Bool
+    let active: String?
+    let members: [String]
+
+    var id: String { name }
+    var actionValue: String { "proxy:\(name)" }
+
+    enum CodingKeys: String, CodingKey {
+        case name, enabled, active, members
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        active = try c.decodeIfPresent(String.self, forKey: .active)
+        members = try c.decodeIfPresent([String].self, forKey: .members) ?? []
+    }
+
+    init(name: String, enabled: Bool = true, active: String? = nil, members: [String]) {
+        self.name = name
+        self.enabled = enabled
+        self.active = active
+        self.members = members
+    }
+
+    func toInput() -> UpstreamGroupInput {
+        UpstreamGroupInput(
+            name: name,
+            enabled: enabled,
+            active: active ?? members.first ?? "",
+            members: members
+        )
+    }
+}
+
+struct UpstreamGroupInput: Codable, Equatable {
+    var name: String
+    var enabled: Bool
+    var active: String
+    var members: [String]
+}
+
+struct RuleMigrationResult: Decodable, Equatable {
+    let mode: String
+    let from: String
+    let to: String
+    let affected: Int
+    let skipped: Int?
+}
+
 struct UpstreamTestResult: Decodable {
     let ok: Bool
     let name: String
     let via: String
+    let viaEndpoint: String?
+    let viaOK: Bool?
+    let viaLatencyMS: Int64?
     let latencyMS: Int64?
     let egressIdentity: EgressIdentity?
     let error: String?
 
     enum CodingKeys: String, CodingKey {
         case ok, name, via, error
+        case viaEndpoint = "via_endpoint"
+        case viaOK = "via_ok"
+        case viaLatencyMS = "via_latency_ms"
         case latencyMS = "latency_ms"
         case egressIdentity = "egress_identity"
     }
@@ -230,6 +291,7 @@ struct HostTUNStatus: Decodable {
 }
 
 struct RuntimeStats: Decodable {
+    let proxyFailAction: String?
     let hotspot: HotspotStatus?
     let usageHistory: [DailyUsage]?
     let httpProxy: LANHTTPProxyStatus?
@@ -250,6 +312,7 @@ struct RuntimeStats: Decodable {
     let hostTUN: HostTUNStatus?
 
     enum CodingKeys: String, CodingKey {
+        case proxyFailAction = "proxy_fail_action"
         case hotspot
         case usageHistory = "usage_history"
         case httpProxy = "http_proxy"

@@ -4,149 +4,107 @@ import SwiftUI
 
 struct NetworkDevicesView: View {
     @EnvironmentObject private var model: AppModel
-    @State private var method = "gateway"
-    @State private var didSelectInitialMethod = false
+    @State private var selection = DeviceSelection()
+    @State private var inspected: ConnectionInfo?
+    @State private var query = ""
+    @State private var activeOnly = false
     @State private var sheet: NetworkSheet?
     @AppStorage("hotspotMemoSSID") private var memoSSID = "LAN-Gateway"
 
+    private var guide: String { model.status?.accessMode == "hotspot" ? "wifi" : "gateway" }
+
     var body: some View {
-        ScrollPage {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("选择接入方式，让手机、电脑或游戏主机共享同一套出口与分流规则。")
-                    .font(.system(size: 13))
-                    .foregroundStyle(Theme.muted)
-                modeComparisonStrip
-            }
-
-            StudioTabs(
-                title: "接入方式",
-                selection: $method,
-                items: [
-                    ("gateway", "静态透明网关", "network"),
-                    ("pac", "自动代理 PAC", "list.bullet.rectangle"),
-                    ("http", "HTTP 代理", "globe"),
-                    ("wifi", "Wi-Fi 热点", "wifi")
-                ]
-            )
-
-            Panel(accent: Theme.cyan) {
-                if method == "wifi" {
-                    hotspotCard
-                } else {
-                    NetworkAccessInstructions(method: method)
-                }
-            }
-
-            HStack(alignment: .firstTextBaseline) {
-                Text("已记录设备").font(.headline)
-                if !model.visibleDevices.isEmpty {
-                    Text("\(model.activeDeviceCount) 活跃 / \(model.visibleDevices.count) 台")
-                        .font(.system(size: 11, weight: .semibold, design: .rounded))
-                        .foregroundStyle(Theme.cyan)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
-                        .background(Theme.cyan.opacity(0.12))
-                        .clipShape(Capsule())
-                }
-                Spacer()
-                Text("支持行内快速切换策略 · 点击设备查看明细")
-                    .font(.caption)
-                    .foregroundStyle(Theme.muted)
-            }
-
-            Panel {
-                VStack(spacing: 0) {
-                    ForEach(Array(model.visibleDevices.enumerated()), id: \.element.id) { index, device in
-                        deviceRow(device)
-                        if index < model.visibleDevices.count - 1 {
-                            Divider()
-                        }
+        HStack(spacing: 0) {
+            WorkspaceRail(section: .devices, selection: $model.deviceTab)
+            if model.deviceTab == "devices" {
+                deviceList.padding(22)
+            } else {
+                ScrollPage {
+                    switch model.deviceTab {
+                    case "wifi": Panel(accent: Theme.blue) { hotspotCard }
+                    case "": ProgressView("读取设备…")
+                    default: Panel(accent: Theme.cyan) { NetworkAccessInstructions(method: model.deviceTab) }
                     }
-                    if model.visibleDevices.isEmpty {
-                        EmptyTelemetry(icon: "desktopcomputer", text: "设备接入并产生网络访问后会出现在这里")
+                    if !model.deviceTab.isEmpty {
+                        HStack(spacing: 12) {
+                            Image(systemName: "checkmark.circle").foregroundStyle(Theme.cyan)
+                            Text("配置完成后，在设备上访问网页，再到「我的设备」确认接入。")
+                                .foregroundStyle(Theme.muted).font(.callout)
+                            Spacer()
+                            Button("查看设备") { model.deviceTab = "devices" }
+                        }.padding(.horizontal, 6)
                     }
-                }
+                }.id(model.deviceTab)
             }
         }
         .sheet(item: $sheet) { NetworkSheetContent(destination: $0).environmentObject(model) }
-        .onAppear {
-            if !didSelectInitialMethod {
-                didSelectInitialMethod = true
-                if model.status?.accessMode == "hotspot" {
-                    method = "wifi"
-                } else {
-                    method = "gateway"
-                }
-            }
+        .sheet(item: $inspected) { ConnectionDetailSheet(item: $0) }
+        .onReceive(model.$snapshot) { snapshot in
+            guard model.deviceTab.isEmpty, let status = snapshot.status else { return }
+            model.deviceTab = snapshot.stats?.relay.devices.isEmpty == false
+                ? "devices" : (status.accessMode == "hotspot" ? "wifi" : "gateway")
         }
         .task { await model.refreshHotspot() }
     }
 
-    private var modeComparisonStrip: some View {
-        HStack(spacing: 12) {
-            modeSummaryCard(
-                id: "gateway",
-                icon: "gamecontroller",
-                title: "静态透明网关",
-                badge: model.status?.accessMode != "hotspot" ? "当前核心模式" : "全 App / 主机",
-                badgeTint: model.status?.accessMode != "hotspot" ? Theme.lime : Theme.cyan,
-                detail: "接管 PS5 / Switch / Apple TV 全部流量，支持保留公网 IPv6。"
-            )
-            modeSummaryCard(
-                id: "pac",
-                icon: "bolt.shield",
-                title: "PAC / HTTP 代理",
-                badge: model.status?.httpProxy?.enabled == true ? "已开启" : "零断网风险",
-                badgeTint: model.status?.httpProxy?.enabled == true ? Theme.lime : Theme.cyan,
-                detail: "不改网关与 DNS，手机/电脑秒切分流，Mac 休眠不影响其他设备。"
-            )
-            modeSummaryCard(
-                id: "wifi",
-                icon: "wifi",
-                title: "Wi-Fi 热点共享",
-                badge: model.hotspotControlState == .enabled ? "接管中" : "免配置",
-                badgeTint: model.hotspotControlState == .enabled ? Theme.lime : Theme.muted,
-                detail: "由 Mac 共享独立 Wi-Fi，连接即自动获取 IP 并生效规则。"
-            )
+    private var deviceList: some View {
+        let all = model.visibleDevices
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let devices = all.filter { device in
+            (!activeOnly || !model.isDeviceInactive(device)) &&
+            (term.isEmpty || device.name.localizedCaseInsensitiveContains(term)
+                || model.effectiveDeviceLabel(for: device.name).localizedCaseInsensitiveContains(term))
         }
-    }
-
-    private func modeSummaryCard(id: String, icon: String, title: String, badge: String, badgeTint: Color, detail: String) -> some View {
-        let selected = method == id || (id == "pac" && method == "http")
-        return Button { method = id } label: {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    Image(systemName: icon)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(selected ? Theme.cyan : Theme.muted)
-                    Text(title)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Theme.text)
-                    Spacer(minLength: 4)
-                    Text(badge)
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(badgeTint)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(badgeTint.opacity(0.12))
-                        .clipShape(Capsule())
-                }
-                Text(detail)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Theme.muted)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
+        let selected = selection.current(in: devices)
+        return VStack(alignment: .leading, spacing: 18) {
+            WorkspaceTitle(title: "我的设备", detail: "共 \(all.count) 台，最近 10 分钟内活跃 \(model.activeDeviceCount) 台") {
+                Toggle("仅看活跃", isOn: $activeOnly).toggleStyle(.checkbox)
+                ConsoleSearch(placeholder: "名称或 IP", text: $query).frame(width: 182)
+                Button { model.deviceTab = guide } label: {
+                    Label("接入设备", systemImage: "plus")
+                }.buttonStyle(StudioButtonStyle(primary: true))
             }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(selected ? Theme.soft : Theme.panel)
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.radius)
-                    .stroke(selected ? Theme.cyan.opacity(0.6) : Theme.border, lineWidth: selected ? 1.2 : Theme.borderWidth)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: Theme.radius))
+            if !devices.isEmpty {
+                HStack(alignment: .top, spacing: 16) {
+                    ScrollView {
+                        LazyVStack(spacing: 7) {
+                            ForEach(devices) { device in
+                                deviceRow(device, selected: selected?.name == device.name)
+                            }
+                        }.padding(1)
+                    }.frame(width: 242)
+                    if let selected {
+                        ScrollView {
+                            deviceInspector(selected).padding(1)
+                        }.id(selected.name)
+                        .onAppear { selection.address = selected.name }
+                    } else {
+                        Text("当前设备已不在列表中，请重新选择。")
+                            .foregroundStyle(Theme.muted).frame(maxWidth: .infinity).padding(.top, 64)
+                    }
+                }
+            } else {
+                Panel {
+                    VStack(spacing: 12) {
+                        GatewayArtwork().frame(width: 215, height: 150)
+                        Text(all.isEmpty ? "等待第一台设备接入" : "没有符合条件的设备").font(.title2.bold())
+                        if all.isEmpty {
+                            Text("设备接入后，访问任意网页即可在这里看到流量。").foregroundStyle(Theme.muted)
+                            Button("打开接入指南") { model.deviceTab = guide }.buttonStyle(StudioButtonStyle(primary: true))
+                        } else {
+                            Button("清除筛选") { query = ""; activeOnly = false }
+                        }
+                    }.frame(maxWidth: .infinity).padding(.vertical, 32)
+                }
+                Spacer()
+            }
         }
-        .buttonStyle(.plain)
+        .onChange(of: query) { _ in
+            if selection.current(in: devices) == nil { selection.address = devices.first?.name }
+        }
+        .onChange(of: activeOnly) { _ in
+            if selection.current(in: devices) == nil { selection.address = devices.first?.name }
+        }
     }
 
     private var hotspotCard: some View {
@@ -157,7 +115,7 @@ struct NetworkDevicesView: View {
 
         return VStack(alignment: .leading, spacing: 22) {
             HStack(spacing: 16) {
-                StudioIcon("wifi").frame(width: 38, height: 38).foregroundStyle(Theme.cyan)
+                GatewayArtwork().frame(width: 132, height: 90)
                 VStack(alignment: .leading, spacing: 5) {
                     Text(memoSSID.nonEmpty ?? "Wi-Fi 热点").font(.system(size: 20, weight: .semibold))
                     Text("让手机、电脑与游戏主机直连 Mac 热点共享出口与分流")
@@ -186,65 +144,118 @@ struct NetworkDevicesView: View {
         }
     }
 
-    private func deviceRow(_ device: UsageAggregate) -> some View {
+    private func deviceRow(_ device: UsageAggregate, selected: Bool) -> some View {
         let inactive = model.isDeviceInactive(device)
         let label = model.effectiveDeviceLabel(for: device.name)
-        let currentPolicy = model.deviceOverride(for: device.name)
-        let adaptive = model.adaptiveDeviceState(for: device.name)
+        return Button { selection.address = device.name } label: {
+            HStack(spacing: 11) {
+                StudioIcon(deviceIcon(label: label)).frame(width: 26, height: 26)
+                    .foregroundStyle(selected ? Theme.cyan : Theme.muted)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(label.nonEmpty ?? device.name).font(.headline).lineLimit(1)
+                    HStack(spacing: 5) {
+                        Circle().fill(inactive ? Theme.muted : Theme.lime).frame(width: 6, height: 6)
+                        Text(inactive ? "空闲" : "活跃")
+                        Text("·  \(shortBytes(device.total))")
+                    }.font(.caption).foregroundStyle(Theme.muted)
+                }
+                Spacer(minLength: 0)
+                if !model.deviceOverride(for: device.name).isEmpty {
+                    Image(systemName: "arrow.triangle.branch").foregroundStyle(Theme.blue).help("已设独立策略")
+                }
+                if selected { Image(systemName: "chevron.right").font(.caption).foregroundStyle(Theme.cyan) }
+            }
+            .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+            .background(selected ? Theme.soft : Theme.panel, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(selected ? Theme.cyan.opacity(0.55) : Theme.border))
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+            .help(device.name).contextMenu {
+                Button("查看完整明细") { sheet = .device(device.name) }
+                Button("复制 IP") { model.copyToClipboard(device.name, label: "IP") }
+            }
+    }
 
-        return HStack(spacing: 14) {
-            Button { sheet = .device(device.name) } label: {
-                HStack(spacing: 14) {
-                    ZStack(alignment: .bottomTrailing) {
-                        StudioIcon(deviceIcon(label: label)).frame(width: 28, height: 28)
-                        Circle()
-                            .fill(inactive ? Theme.muted.opacity(0.45) : Theme.lime)
-                            .frame(width: 7, height: 7)
-                            .overlay(Circle().stroke(Theme.panel, lineWidth: 1.5))
-                    }
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
-                            Text(label.nonEmpty ?? device.name)
-                                .font(.system(size: 14, weight: .semibold))
-                            if let adaptive, adaptive.mode == "direct" {
-                                Text("自适应直连")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(Theme.yellow)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Theme.yellow.opacity(0.14))
-                                    .clipShape(Capsule())
+    private func deviceInspector(_ device: UsageAggregate) -> some View {
+        let ip = device.name
+        let label = model.effectiveDeviceLabel(for: ip)
+        let records = ((model.stats?.relay.active ?? []) + (model.stats?.relay.recent ?? []))
+            .filter { $0.srcIP == ip }.sorted { $0.startedAt > $1.startedAt }.prefix(5)
+        return VStack(alignment: .leading, spacing: 14) {
+            Panel(accent: Theme.cyan) {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack(spacing: 13) {
+                        StudioIcon(deviceIcon(label: label)).frame(width: 32, height: 32).foregroundStyle(Theme.cyan)
+                            .padding(12).background(Theme.soft, in: RoundedRectangle(cornerRadius: 14))
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack {
+                                Text(label.nonEmpty ?? ip).font(.system(size: 19, weight: .bold)).lineLimit(1).help(label.nonEmpty ?? ip)
+                                CopyButton(value: ip, label: "IP")
                             }
+                            Text(deviceSubtitle(ip)).font(.callout).foregroundStyle(Theme.muted).textSelection(.enabled)
                         }
-                        Text(deviceSubtitle(device.name))
-                            .font(.system(.caption, design: .monospaced))
-                            .foregroundStyle(Theme.muted)
+                        Spacer()
+                        Button("完整明细") { sheet = .device(ip) }.buttonStyle(StudioButtonStyle(primary: false))
                     }
+                    Divider()
+                    HStack {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("设备分流策略").font(.headline)
+                            Text("切换后立即生效").font(.caption).foregroundStyle(Theme.muted)
+                        }
+                        Spacer()
+                        if model.adaptiveDeviceState(for: ip)?.mode == "direct" {
+                            StudioTag(text: "自适应直连", tint: Theme.yellow)
+                        }
+                        devicePolicyMenu(ip: ip, current: model.deviceOverride(for: ip)).id(ip)
+                    }
+                    Divider()
+                    HStack {
+                        deviceStat("累计下载", shortBytes(device.down), Theme.cyan)
+                        deviceStat("累计上传", shortBytes(device.up), Theme.upload)
+                        deviceStat("累计连接", "\(device.connections)", Theme.text)
+                    }
+                    GeometryReader { geo in
+                        let fraction = Double(device.down) / Double(max(1, device.total))
+                        ZStack(alignment: .leading) {
+                            Rectangle().fill(device.total > 0 ? Theme.upload : Theme.border)
+                            Rectangle().fill(Theme.cyan).frame(width: geo.size.width * fraction)
+                        }.clipShape(Capsule())
+                    }.frame(height: 6)
+                }
+            }
+            Panel(padding: 17) {
+                HStack {
+                    Text("近期连接").font(.headline)
                     Spacer()
+                    Text("点按查看详情").font(.caption).foregroundStyle(Theme.muted)
+                }.padding(.bottom, 10)
+                if records.isEmpty { Text("暂无近期连接").foregroundStyle(Theme.muted) }
+                ForEach(records) { record in
+                    Divider()
+                    Button { inspected = record } label: {
+                        HStack(spacing: 12) {
+                            Text(record.startedAt.formatted(date: .omitted, time: .standard))
+                                .foregroundStyle(Theme.muted).monospacedDigit()
+                            Text(record.dstHost).lineLimit(1).truncationMode(.middle).help(record.dstHost)
+                            Spacer(minLength: 0)
+                            Text(record.rejected ? "拒绝" : record.viaProxy ? "代理" : "直连")
+                                .foregroundStyle(record.rejected ? Theme.coral : record.viaProxy ? Theme.cyan : Theme.blue)
+                            Text(shortBytes(record.down + record.up)).frame(width: 76, alignment: .trailing)
+                        }.font(.callout).frame(height: 33)
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain).help("查看连接详情")
                 }
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-
-            devicePolicyMenu(ip: device.name, current: currentPolicy)
-
-            Button { sheet = .device(device.name) } label: {
-                HStack(spacing: 8) {
-                    Text(shortBytes(device.total))
-                        .font(.system(size: 13, weight: .medium, design: .rounded))
-                        .monospacedDigit()
-                        .frame(minWidth: 68, alignment: .trailing)
-                    Image(systemName: "chevron.right")
-                        .font(.caption)
-                        .foregroundStyle(Theme.muted)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
         }
-        .foregroundStyle(inactive ? Theme.muted : Theme.text)
-        .opacity(inactive ? 0.55 : 1)
-        .padding(.vertical, 13)
+    }
+
+    private func deviceStat(_ title: String, _ value: String, _ color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title).font(.caption).foregroundStyle(Theme.muted)
+            Text(value).font(.system(size: 20, weight: .bold, design: .rounded))
+                .monospacedDigit().lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(color)
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func devicePolicyMenu(ip: String, current: String) -> some View {
@@ -253,6 +264,7 @@ struct NetworkDevicesView: View {
             case "proxy": return ("强制代理", Theme.cyan)
             case "direct": return ("强制直连", Theme.lime)
             case "reject": return ("拒绝访问", Theme.coral)
+            case let action where action.hasPrefix("proxy:"): return ("指定出口", Theme.cyan)
             default: return ("默认分流", Theme.muted)
             }
         }()
@@ -330,9 +342,12 @@ struct NetworkAccessInstructions: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            HStack {
+            HStack(spacing: 14) {
+                Image(systemName: method == "gateway" ? "network" : method == "pac" ? "qrcode" : "globe")
+                    .font(.system(size: 24)).foregroundStyle(Theme.cyan)
+                    .frame(width: 52, height: 52).background(Theme.soft, in: RoundedRectangle(cornerRadius: 14))
                 Text(method == "gateway" ? "静态透明网关接入" : method == "pac" ? "自动代理 PAC 接入" : "HTTP 手动代理接入")
-                    .font(.title3.weight(.semibold))
+                    .font(.system(size: 20, weight: .bold))
                 Spacer()
                 if method == "gateway" {
                     let lanActive = model.isRunning && model.status?.accessMode != "hotspot"
@@ -352,16 +367,16 @@ struct NetworkAccessInstructions: View {
     }
 
     private var gatewayInstructions: some View {
-        let dnsValue = model.status?.dns.enabled == true && model.status?.dns.hijack == true ? address : "保留原路由器 DNS"
-        let occupied = Set((model.stats?.relay.devices ?? []).map(\.name))
+        let useGatewayDNS = model.status?.dns.enabled == true
+        let occupied = Set((model.stats?.relay.devices ?? []).map(\.name) + [model.status?.gateway.router ?? ""])
         let suggested = suggestedDeviceIPs(gateway: address, occupied: occupied)
 
         return VStack(alignment: .leading, spacing: 18) {
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 16), GridItem(.flexible(), spacing: 16)], alignment: .leading, spacing: 14) {
                 SetupValue("默认网关 / 路由器", address)
-                SetupValue("子网掩码", "255.255.255.0")
-                SetupValue("主 DNS", dnsValue)
-                SetupValue("备用 DNS", "0.0.0.0（勿填公网 DNS 防泄漏）")
+                SetupValue("子网掩码（以当前网络为准，以下为 /24 示例）", "255.255.255.0")
+                SetupValue("主 DNS", useGatewayDNS ? address : "保留原路由器 DNS", copyable: useGatewayDNS)
+                SetupValue("备用 DNS", useGatewayDNS ? "留空或与主 DNS 相同" : "保留原设置", copyable: false)
             }
             .padding(14)
             .background(Theme.panelRaised)
@@ -373,7 +388,7 @@ struct NetworkAccessInstructions: View {
                     Image(systemName: "lightbulb")
                         .font(.caption)
                         .foregroundStyle(Theme.cyan)
-                    Text("设备静态 IP 可选用：\(suggestionsRange(suggested))（与当前路由器同网段，避免与 DHCP 冲突）")
+                    Text("静态 IP 示例  \(suggested.prefix(2).joined(separator: "、"))。请在路由器确认同网段、未占用且不与 DHCP 冲突。")
                         .font(.caption)
                         .foregroundStyle(Theme.muted)
                 }
@@ -427,37 +442,40 @@ struct NetworkAccessInstructions: View {
     }
 
     private func deviceGuideBody(_ guide: String) -> some View {
+        let parameters = model.status?.dns.enabled == true
+            ? "网关和主 DNS 均填 \(address)。"
+            : "网关填 \(address)，DNS 保留原设置。"
         let steps: [(String, String)] = {
             switch guide {
             case "ps5":
                 return [
                     ("1. 进入网络设置", "设定 → 网络 → 设定 → 设定互联网连接 → 选中当前 Wi-Fi/有线 → 按 Options 键选择「高级设定」。"),
-                    ("2. 填写静态参数", "IP 地址选「手动」，子网掩码填 255.255.255.0，默认网关与主 DNS 均填 \(address)，备用 DNS 留 0.0.0.0。"),
-                    ("3. 关闭代理且保留 IPv6", "代理服务器选择「不使用」；路由器保留 IPv6 桥接即可同时畅看 YouTube 并正常异地 Remote Play。")
+                    ("2. 填写静态参数", "IP 地址选「手动」，按当前网络填写子网掩码。\(parameters)"),
+                    ("3. 验证连接", "代理服务器选「不使用」。保存后测试网络，在「流量记录」确认访问路径。")
                 ]
             case "switch":
                 return [
                     ("1. 修改网络参数", "系统设置 → 互联网 → 互联网设置 → 选中当前网络 → 更改设置。"),
-                    ("2. 填写网关与 DNS", "IP 地址设置改为「手动」，网关与首选 DNS 均填 \(address)，备用 DNS 填 0.0.0.0。"),
+                    ("2. 填写网关与 DNS", "IP 地址设置改为「手动」，\(parameters)"),
                     ("3. 关闭代理", "代理服务器保持「关闭」，保存后点击连接测试验证 NAT 与下载速度。")
                 ]
             case "ios":
                 return [
                     ("1. 打开 Wi-Fi 详情", "设置 → 无线局域网 → 点击当前 Wi-Fi 右侧的 ⓘ 图标。"),
-                    ("2. 推荐方案", "手机日常更推荐切换到上方「自动代理 PAC」标签页，填入 PAC 网址即可，Mac 离线时不丢网。"),
-                    ("3. 如需全 App 接管", "配置 IP 选「手动」，路由器与配置 DNS 均填 \(address)。")
+                    ("2. 推荐方案", "只需代理部分应用时，也可在「PAC 自动代理」查看网址。"),
+                    ("3. 使用静态网关", "配置 IP 选「手动」。\(parameters)")
                 ]
             case "android":
                 return [
-                    ("1. 修改 Wi-Fi 静态 IP", "设置 → WLAN → 当前网络详情 → IP 设置改为「静态」，网关与 DNS 1 均填 \(address)。"),
+                    ("1. 修改 Wi-Fi 静态 IP", "设置 → WLAN → 当前网络详情 → IP 设置改为「静态」。\(parameters)"),
                     ("2. 关闭私有 DNS", "系统设置 → 更多连接 → 私人 DNS 选「关闭」，避免 DoT 绕过本机分流 DNS。"),
                     ("3. 轻量替代", "若仅需浏览器/支持代理的 App 分流，可直接使用「自动代理 PAC」或 HTTP 代理。")
                 ]
             default:
                 return [
                     ("1. 打开网络设置", "设置 → 网络 → 选中当前 Wi-Fi 或以太网。"),
-                    ("2. 手动配置 IP 与 DNS", "配置 IP 改为「手动」，输入同网段空闲 IP，路由器与 DNS 均填写 \(address)。"),
-                    ("3. 验证解锁", "重启流媒体 App 后即可按分流规则自动路由，无需安装任何客户端。")
+                    ("2. 手动配置 IP 与 DNS", "配置 IP 改为「手动」，输入同网段空闲 IP。\(parameters)"),
+                    ("3. 验证连接", "打开流媒体 App，在「流量记录」确认设备的连接和出口。")
                 ]
             }
         }()
@@ -511,7 +529,7 @@ struct NetworkAccessInstructions: View {
                 HStack(alignment: .top, spacing: 20) {
                     VStack(alignment: .leading, spacing: 14) {
                         if method == "pac" {
-                            SetupValue("自动代理 PAC 网址", pacURL)
+                            SetupValue("自动代理 PAC 网址", address == "—" ? "—" : pacURL)
                             Text("在 iOS / macOS / Windows 的代理设置中选择「自动」，粘贴上方 PAC 网址即可按分流规则自动走代理或直连。")
                                 .font(.caption)
                                 .foregroundStyle(Theme.muted)

@@ -68,7 +68,8 @@ import Foundation
             reads += 1
             if reads == 2 { stored.append(learned) }
             return try JSONDecoder().decode([RoutingRule].self, from: JSONEncoder().encode(stored))
-        }, writeRules: { rules in
+        }, writeRules: { rules, baseline in
+            precondition(ConnectionRoutingShortcut.sameRules(baseline, stored))
             writes += 1
             stored = rules
         })
@@ -85,23 +86,23 @@ import Foundation
             try await shortcut.save(action: .direct, readRules: {
                 reads += 1
                 return [RoutingRule(type: "domain", value: "changing-\(reads).example", action: "proxy")]
-            }, writeRules: { _ in writes += 1 })
+            }, writeRules: { _, _ in writes += 1 })
             preconditionFailure("continuously changing rules must not be overwritten")
         } catch ConnectionRoutingError.rulesChanged {
             precondition(reads == 6 && writes == 0)
         }
         do {
-            try await shortcut.save(action: .proxy, readRules: { [] }, writeRules: { _ in })
+            try await shortcut.save(action: .proxy, readRules: { [] }, writeRules: { _, _ in })
             preconditionFailure("an unapplied write must not report success")
         } catch ConnectionRoutingError.notApplied {}
         do {
             try await shortcut.save(action: .direct, readRules: { throw ConnectionRoutingError.unavailable },
-                                    writeRules: { _ in preconditionFailure("failed read must not write") })
+                                    writeRules: { _, _ in preconditionFailure("failed read must not write") })
             preconditionFailure("read errors must propagate")
         } catch ConnectionRoutingError.unavailable {}
         do {
             try await shortcut.save(action: .direct, readRules: { [] },
-                                    writeRules: { _ in throw ConnectionRoutingError.unavailable })
+                                    writeRules: { _, _ in throw ConnectionRoutingError.unavailable })
             preconditionFailure("write errors must propagate")
         } catch ConnectionRoutingError.unavailable {}
     }

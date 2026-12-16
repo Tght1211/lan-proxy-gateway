@@ -1,6 +1,8 @@
 import AppKit
 import Foundation
 
+extension GatewayClient: GatewayReading {}
+
 @MainActor
 final class AppModel: ObservableObject {
     @Published var interfaceMode: InterfaceMode = InterfaceMode.restored(UserDefaults.standard.string(forKey: "interfaceMode")) {
@@ -32,12 +34,30 @@ final class AppModel: ObservableObject {
         case .failed: return hotspotActionError ?? stats?.hotspot?.message ?? "请重试并检查核心日志。"
         }
     }
-    @Published var status: GatewayStatus?
-    @Published var stats: RuntimeStats? {
-        didSet {
-            if let stats { deviceActivity.ingest(stats.relay.devices, uptime: stats.uptimeSec, at: Date()) }
+    @Published private(set) var snapshot = GatewaySnapshot.loading
+    var status: GatewayStatus? { snapshot.status }
+    var stats: RuntimeStats? { snapshot.stats }
+    @Published var settingsCategory = "features"
+    @Published var rulesTab = "rules"
+    @Published var deviceTab = ""
+    @Published var showQuickNavigation = false
+
+    func navigate(to destination: ConsoleDestination) {
+        showQuickNavigation = false
+        switch destination.section {
+        case .rules: rulesTab = destination.tab
+        case .devices: deviceTab = destination.tab
+        case .settings: settingsCategory = destination.tab
+        default: break
         }
+        selectedSection = destination.section
     }
+
+    func openDiagnostics() {
+        settingsCategory = "diagnostics"
+        selectedSection = .settings
+    }
+
     private var deviceActivity = NetworkDeviceActivity()
 
     var visibleDevices: [UsageAggregate] {
@@ -64,7 +84,6 @@ final class AppModel: ObservableObject {
     @Published var isTogglingLocalSystemProxy = false
     @Published var notice: String?
     @Published var errorMessage: String?
-    @Published var coreUpgradeRecommended = false
     @Published var natDiag: NATDiagResult?
     @Published var isNATDiagRunning = false
     @Published var themeID: String = UserDefaults.standard.string(forKey: "appThemeID") ?? "graphite" {
@@ -73,12 +92,19 @@ final class AppModel: ObservableObject {
 
     let client = GatewayClient()
     private var timer: Timer?
-    private var isRefreshing = false
+    private let refreshQueue = GatewayRefreshQueue()
     private var isLiveScrolling = false
     private var didLoadProxyConfig = false
     private var noticeTask: Task<Void, Never>?
     private let deviceLabelsKey = "deviceLabels"
-    init() {
+    init(initialSnapshot: GatewaySnapshot? = nil) {
+        if let initialSnapshot {
+            snapshot = initialSnapshot
+            if let stats = initialSnapshot.stats {
+                deviceActivity.ingest(stats.relay.devices, uptime: stats.uptimeSec, at: Date())
+            }
+            return
+        }
         if let stored = UserDefaults.standard.dictionary(forKey: deviceLabelsKey) as? [String: String] {
             deviceLabels = stored
         }
@@ -90,8 +116,8 @@ final class AppModel: ObservableObject {
         }
         timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self, !self.isLiveScrolling else { return }
-                await self.refresh(silent: true)
+                guard let self, !self.isLiveScrolling, !self.isBusy else { return }
+                await self.refresh(silent: true, periodic: true)
             }
         }
         Task {
@@ -109,30 +135,17 @@ final class AppModel: ObservableObject {
     var activeDeviceCount: Int {
         visibleDevices.filter { !isDeviceInactive($0) }.count
     }
-    var proxyFailAction: String {
-        let raw = status?.proxyFailAction?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return raw.isEmpty ? "direct" : raw
-    }
-    var isProxyDown: Bool {
-        stats?.egressHealth?.proxyDown == true
-    }
+    var proxyFailAction: String { snapshot.policy.rawValue }
+    var isProxyDown: Bool { snapshot.proxyDown }
     var pendingLearningCount: Int {
         guard let fb = stats?.fallback else { return 0 }
         let ignored = Set(fb.ignored)
         return fb.candidates.filter { $0.count >= fb.threshold && !ignored.contains($0.host) }.count
     }
-    var crashedComponents: [ComponentHealth] {
-        (stats?.components ?? []).filter { !$0.running || $0.crashes > 0 }
-    }
+    var stoppedComponents: [ComponentHealth] { snapshot.stoppedComponents }
     var isProxyHealthy: Bool? {
-        guard isRunning else { return nil }
         if isProxyDown { return false }
-        if let explicit = stats?.health(for: "proxy") { return explicit.healthy }
-        return stats?.health.healthy
-    }
-    var isDirectHealthy: Bool? {
-        guard isRunning else { return nil }
-        return stats?.health(for: "direct")?.healthy
+        return stats?.recentProbe(for: "proxy")?.ok
     }
     var localSystemProxy: LocalSystemProxyStatus? {
         stats?.localSystemProxy ?? status?.localSystemProxy
@@ -217,41 +230,26 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func refresh(silent: Bool = false) async {
-        guard !isRefreshing else { return }
-        isRefreshing = true
-        defer { isRefreshing = false }
-        do {
-            let latest = try await client.status()
-            status = latest
-            loadProxyConfigIfNeeded(from: latest)
-            if latest.running {
-                do {
-                    let runtime = try await client.stats(apiPort: latest.ports.api, configFile: latest.configFile)
-                    stats = runtime
-                    updateHotspotRates(runtime)
-                    coreUpgradeRecommended = runtime.schemaVersion != 3
-                } catch {
-                    stats = nil
-                    hotspotSampler.reset(); hotspotRates = []
-                    coreUpgradeRecommended = true
-                }
+    func refresh(silent: Bool = false, periodic: Bool = false) async {
+        await refreshQueue.run(periodic: periodic) {
+            let next = await GatewaySnapshot.read(from: client)
+            if let runtime = next.stats {
+                deviceActivity.ingest(runtime.relay.devices, uptime: runtime.uptimeSec, at: Date())
+                updateHotspotRates(runtime)
             } else {
-                stats = nil
-                hotspotSampler.reset(); hotspotRates = []
-                coreUpgradeRecommended = false
+                hotspotSampler.reset()
+                if !hotspotRates.isEmpty { hotspotRates = [] }
             }
+            snapshot = next
             recomputeAutoDeviceLabels()
-            if selectedSection == .settings {
+            guard let latest = next.status else { return }
+            loadProxyConfigIfNeeded(from: latest)
+            if selectedSection == .settings && settingsCategory == "logs" {
                 let latestLog = await client.readLog(path: latest.logFile)
                 if latestLog != logText { logText = latestLog }
             }
-            if !silent { showNotice("状态已刷新") }
-        } catch {
-            stats = nil
-            hotspotSampler.reset(); hotspotRates = []
-            if !silent { errorMessage = error.localizedDescription }
         }
+        if !silent && snapshot.issue == nil { showNotice("状态已刷新") }
     }
 
     private func updateHotspotRates(_ runtime: RuntimeStats) {
@@ -289,17 +287,15 @@ final class AppModel: ObservableObject {
             var confirmed = false
             // Verify the running process, not just the config written by the CLI.
             for _ in 0..<12 {
-                let latest = try await client.status()
-                status = latest
-                if latest.running, let live = try? await client.stats(apiPort: latest.ports.api, configFile: latest.configFile) {
-                    stats = live
+                await refresh(silent: true)
+                if let latest = status, let live = stats {
                     if let runtime = live.hotspot {
                         if action == "enable" && runtime.enabled && runtime.applied { confirmed = true }
                         if action == "disable" && !runtime.enabled && !runtime.applied { confirmed = true }
                     }
                     if action == "use-lan" && latest.accessMode != "hotspot" { confirmed = true }
                     if confirmed { break }
-                } else { stats = nil }
+                }
                 try await Task.sleep(nanoseconds: 1_000_000_000)
             }
             if confirmed {
@@ -314,6 +310,7 @@ final class AppModel: ObservableObject {
     }
 
     func initializeAndStart() {
+        guard status != nil else { return }
         perform("核心服务已启动") {
             if !self.isConfigured { _ = try await self.client.initialize() }
             return try await self.client.start()
@@ -429,7 +426,8 @@ final class AppModel: ObservableObject {
     func buildDiagnosticReport() -> String {
         var lines: [String] = []
         lines.append("=== LAN Proxy Gateway 诊断报告 ===")
-        lines.append("运行状态: \(isRunning ? "运行中" : "已停止") | 已初始化: \(isConfigured ? "是" : "否")")
+        lines.append("运行状态: \(snapshot.summary)")
+        if let issue = snapshot.issue { lines.append(issue.message) }
         if let st = status {
             let mode = st.accessMode == "hotspot" ? "Wi-Fi 热点" : "局域网旁路由"
             lines.append("接入模式: \(mode) | 网卡: \(st.gateway.interface) | 网关 IP: \(st.gateway.localIP) | 上级路由: \(st.gateway.router)")
@@ -447,14 +445,13 @@ final class AppModel: ObservableObject {
         }
         if let rt = stats {
             lines.append("运行时长: \(rt.uptimeSec)s | 活跃设备: \(activeDeviceCount) | 近期连接: \(rt.relay.recent.count)")
-            if let ph = rt.health(for: "proxy") {
-                lines.append(String(format: "代理健康: %@ (延迟 %.1fms, 可用率 %.1f%%, 连续失败 %d)", ph.healthy ? "正常" : "异常", ph.latencyMS, ph.availability, ph.failCount))
-            }
-            if let dh = rt.health(for: "direct") {
-                lines.append(String(format: "直连健康: %@ (延迟 %.1fms, 可用率 %.1f%%)", dh.healthy ? "正常" : "异常", dh.latencyMS, dh.availability))
+            for (exit, name) in [("proxy", "代理"), ("direct", "直连")] {
+                guard let health = rt.health(for: exit) else { continue }
+                let result = rt.recentProbe(for: exit).map { $0.ok ? "成功" : "失败" } ?? "暂无近期样本"
+                lines.append(String(format: "%@探测: %@ (历史平均延迟 %.1fms, 可用率 %.1f%%, 连续失败 %d)", name, result, health.latencyMS, health.availability, health.failCount))
             }
             if let eh = rt.egressHealth {
-                lines.append("全局代理熔断: \(eh.proxyDown ? "已触发直连兜底" : "正常")")
+                lines.append("全局代理熔断: \(eh.proxyDown ? snapshot.policy.label : "正常")")
                 if !eh.actions.isEmpty {
                     lines.append("最近熔断日志: " + eh.actions.suffix(3).map(\.text).joined(separator: " ; "))
                 }
@@ -476,21 +473,76 @@ final class AppModel: ObservableObject {
         status?.upstreams ?? []
     }
 
+    var upstreamGroups: [UpstreamGroupStatus] {
+        status?.upstreamGroups ?? []
+    }
+
     @discardableResult
     func saveUpstreams(_ upstreams: [NamedUpstreamInput]) async -> Bool {
         await performAsync("链式/扩展出口已更新") { try await self.client.setUpstreams(upstreams) }
+    }
+
+    @discardableResult
+    func saveUpstreamGroups(_ groups: [UpstreamGroupInput]) async -> Bool {
+        await performAsync("链式节点组已更新") { try await self.client.setUpstreamGroups(groups) }
+    }
+
+    @discardableResult
+    func selectUpstreamGroupActive(group: String, member: String) async -> Bool {
+        await performAsync("节点组「\(group)」已切换到 \(member)") {
+            try await self.client.selectUpstreamGroupActive(group: group, member: member)
+        }
+    }
+
+    @discardableResult
+    func setUpstreamGroupEnabled(group: String, enabled: Bool) async -> Bool {
+        let msg = enabled
+            ? "已启用节点组「\(group)」"
+            : "已关闭节点组「\(group)」，关联规则已主动降级走主代理"
+        return await performAsync(msg) {
+            try await self.client.setUpstreamGroupEnabled(group: group, enabled: enabled)
+        }
+    }
+
+    @discardableResult
+    func switchRoutingRules(from: String, to: String, label: String? = nil) async -> Bool {
+        await performAsync(label ?? "已切换规则出口") {
+            let res = try await self.client.switchRoutingRules(from: from, to: to)
+            return "已切换 \(res.affected) 条规则（\(res.from) → \(res.to)）"
+        }
+    }
+
+    @discardableResult
+    func copyRoutingRules(from: String, to: String, group: String? = nil, label: String? = nil) async -> Bool {
+        await performAsync(label ?? "已拷贝规则") {
+            let res = try await self.client.copyRoutingRules(from: from, to: to, group: group)
+            let skipped = res.skipped ?? 0
+            return skipped > 0
+                ? "已拷贝 \(res.affected) 条规则到 \(res.to)（跳过重复 \(skipped) 条）"
+                : "已拷贝 \(res.affected) 条规则到 \(res.to)"
+        }
     }
 
     func testUpstream(_ upstream: NamedUpstreamInput) async -> UpstreamTestResult {
         do {
             return try await client.testUpstream(upstream)
         } catch {
-            return UpstreamTestResult(ok: false, name: upstream.name, via: upstream.via, latencyMS: nil, egressIdentity: nil, error: error.localizedDescription)
+            return UpstreamTestResult(
+                ok: false,
+                name: upstream.name,
+                via: upstream.via,
+                viaEndpoint: nil,
+                viaOK: nil,
+                viaLatencyMS: nil,
+                latencyMS: nil,
+                egressIdentity: nil,
+                error: error.localizedDescription
+            )
         }
     }
 
     @discardableResult
-    func applyRoutingRules(_ rules: [RoutingRule], expected: [RoutingRule]? = nil) async -> Bool {
+    func applyRoutingRules(_ rules: [RoutingRule], expected: [RoutingRule]) async -> Bool {
         await performAsync("分流规则已更新") { try await self.client.setRoutingRules(rules, expected: expected) }
     }
 
@@ -553,6 +605,7 @@ final class AppModel: ObservableObject {
     // traffic-inferred auto label (in-memory only, cleared when offline).
     func effectiveDeviceLabel(for ip: String) -> String {
         if let manual = deviceLabels[ip], !manual.isEmpty { return manual }
+        if ip == "127.0.0.1" || ip == "::1" { return "本机 Mac" }
         return autoDeviceLabels[ip] ?? ""
     }
 
@@ -572,14 +625,17 @@ final class AppModel: ObservableObject {
     }
 
     func setDeviceOverride(_ ip: String, action: String) {
-        var rules = status?.routing ?? []
+        guard let baseline = status?.routing else {
+            errorMessage = "未读取到设备规则，请刷新后重试。"
+            return
+        }
+        var rules = baseline
         rules.removeAll { $0.type == "src-ip" && $0.value == ip }
         if action == "proxy" || action == "direct" || action == "reject" {
             rules.insert(RoutingRule(type: "src-ip", value: ip, action: action, group: "设备开关"), at: 0)
         }
         Task {
-            _ = await applyRoutingRules(rules)
-            await refresh(silent: true)
+            _ = await applyRoutingRules(rules, expected: baseline)
         }
     }
 

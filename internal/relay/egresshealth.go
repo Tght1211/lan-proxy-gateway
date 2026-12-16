@@ -71,7 +71,7 @@ func (m *egressMonitor) reportProxyProbe(ok bool) {
 		m.probeDown.Store(false)
 		if m.down.Load() && !m.portDown.Load() {
 			m.down.Store(false)
-			m.recordActionLocked("上游代理健康探测已恢复，恢复代理出口")
+			m.recordActionLocked("上游代理健康探测已恢复")
 		}
 		return
 	}
@@ -83,7 +83,7 @@ func (m *egressMonitor) reportProxyProbe(ok bool) {
 	if !m.down.Load() {
 		m.since = time.Now()
 		m.down.Store(true)
-		m.recordActionLocked("上游代理健康探测连续失败，已将全部设备切换为直连")
+		m.recordActionLocked("上游代理健康探测连续失败")
 	}
 }
 
@@ -94,14 +94,14 @@ func (m *egressMonitor) updatePortStatus(ok bool) {
 	if ok {
 		if m.down.Load() && !m.probeDown.Load() {
 			m.down.Store(false)
-			m.recordActionLocked("代理端口已恢复，恢复代理出口")
+			m.recordActionLocked("代理端口已恢复")
 		}
 		return
 	}
 	if !m.down.Load() {
 		m.since = time.Now()
 		m.down.Store(true)
-		m.recordActionLocked("代理端口不可用，已将全部设备切换为直连")
+		m.recordActionLocked("代理端口不可用")
 	}
 }
 
@@ -109,10 +109,14 @@ func (m *egressMonitor) snapshot() EgressSnapshot {
 	var actions []EgressAction
 	m.actionsMu.Lock()
 	actions = append(actions, m.actions...)
-	since := m.since
+	down := m.down.Load()
+	var since time.Time
+	if down {
+		since = m.since
+	}
 	m.actionsMu.Unlock()
 	return EgressSnapshot{
-		ProxyDown: m.down.Load(),
+		ProxyDown: down,
 		Since:     since,
 		Actions:   actions,
 		Alerts:    m.health.alertedHosts(time.Now()),

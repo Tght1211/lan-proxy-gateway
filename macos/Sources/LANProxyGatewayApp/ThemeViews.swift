@@ -38,7 +38,7 @@ struct ThemeSelectorPanel: View {
                         .help("将当前主题导出为 JSON 文件")
                     }
                 }
-                ScrollView(.horizontal, showsIndicators: false) {
+                ScrollView(.horizontal) {
                     HStack(spacing: 12) {
                         ForEach(allThemes) { palette in
                             ThemeCard(palette: palette, selected: model.themeID == palette.id) {
@@ -57,7 +57,7 @@ struct ThemeSelectorPanel: View {
                                 }
                             }
                         }
-                    }
+                    }.padding(6)
                 }
                 if !customThemes.isEmpty {
                     HStack(spacing: 4) {
@@ -150,46 +150,42 @@ struct ThemeCard: View {
             VStack(spacing: 8) {
                 ZStack {
                     RoundedRectangle(cornerRadius: min(palette.radius, 9)).fill(palette.canvas)
-                    HStack(spacing: 5) {
-                        RoundedRectangle(cornerRadius: 2.5)
-                            .fill(palette.sidebar)
-                            .frame(width: 22)
-                            .overlay(alignment: .top) {
-                                VStack(spacing: 3) {
-                                    Capsule().fill(palette.cyan.opacity(0.85)).frame(width: 14, height: 3)
-                                    Capsule().fill(palette.muted.opacity(0.5)).frame(width: 14, height: 3)
-                                    Capsule().fill(palette.muted.opacity(0.5)).frame(width: 14, height: 3)
-                                }
-                                .padding(.top, 7)
+                    VStack(spacing: 5) {
+                        HStack(spacing: 4) {
+                            Circle().fill(palette.cyan).frame(width: 5, height: 5)
+                            Spacer()
+                            ForEach(0..<5, id: \.self) { i in
+                                Capsule().fill(i == 0 ? palette.cyan : palette.muted.opacity(0.55)).frame(width: 10, height: 3)
                             }
-                        VStack(spacing: 4) {
-                            RoundedRectangle(cornerRadius: 2.5)
-                                .fill(palette.panel)
-                                .overlay(
-                                    HStack(spacing: 3) {
-                                        Circle().fill(palette.cyan).frame(width: 5, height: 5)
-                                        Circle().fill(palette.lime).frame(width: 5, height: 5)
-                                        Circle().fill(palette.yellow).frame(width: 5, height: 5)
-                                        Circle().fill(palette.coral).frame(width: 5, height: 5)
-                                    }
-                                )
-                                .overlay(RoundedRectangle(cornerRadius: 2.5).stroke(palette.border, lineWidth: 0.5))
-                            RoundedRectangle(cornerRadius: 2.5)
-                                .fill(palette.panel)
-                                .overlay(alignment: .bottomLeading) {
-                                    HStack(alignment: .bottom, spacing: 2.5) {
-                                        ForEach(0..<7, id: \.self) { i in
-                                            Capsule()
-                                                .fill(palette.cyan.opacity(0.75))
-                                                .frame(width: 3, height: [7, 11, 5, 13, 9, 15, 6][i])
-                                        }
-                                    }
-                                    .padding(5)
+                            Spacer()
+                            Circle().fill(palette.lime).frame(width: 4, height: 4)
+                        }.padding(4).background(palette.sidebar)
+                        HStack(spacing: 4) {
+                            RoundedRectangle(cornerRadius: 4).fill(palette.panel)
+                                .overlay {
+                                    Canvas { ctx, size in
+                                        let w = size.width, h = size.height
+                                        var wave = Path()
+                                        wave.move(to: CGPoint(x: 0, y: h * 0.8))
+                                        wave.addCurve(to: CGPoint(x: w, y: h * 0.2),
+                                                      control1: CGPoint(x: w * 0.4, y: -h * 0.6),
+                                                      control2: CGPoint(x: w * 0.6, y: h * 1.6))
+                                        ctx.stroke(wave, with: .color(palette.cyan), lineWidth: 1.6)
+                                    }.padding(4)
                                 }
-                                .overlay(RoundedRectangle(cornerRadius: 2.5).stroke(palette.border, lineWidth: 0.5))
+                            VStack(spacing: 3) {
+                                ForEach(0..<3, id: \.self) { i in
+                                    Capsule().fill([palette.lime, palette.yellow, palette.coral][i]).frame(width: 22, height: 3)
+                                }
+                            }.padding(6).background(palette.panel, in: RoundedRectangle(cornerRadius: 4))
                         }
-                    }
-                    .padding(6)
+                        HStack(spacing: 0) {
+                            ForEach(0..<4, id: \.self) { i in
+                                Circle().fill(palette.cyan).frame(width: 6, height: 6)
+                                if i < 3 { Rectangle().fill(palette.cyan.opacity(0.6)).frame(height: 1) }
+                            }
+                        }.padding(5).background(palette.panel, in: RoundedRectangle(cornerRadius: 4))
+                    }.padding(6)
                 }
                 .frame(width: 128, height: 82)
                 .overlay(
@@ -222,5 +218,7 @@ struct ThemeCard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(palette.name)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

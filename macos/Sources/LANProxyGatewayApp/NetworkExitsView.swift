@@ -25,10 +25,10 @@ struct NetworkExitsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("网络出口").font(.headline)
+                Text("网络出口").font(.system(size: 20, weight: .bold))
                 Text("流量与响应状态").font(.caption).foregroundStyle(Theme.muted)
                 Spacer()
-                Button(proxyConfigured ? "编辑代理源" : "＋ 配置代理源") { sheet = .proxy }
+                Button("网络诊断") { model.openDiagnostics() }
             }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14),
                                      count: NetworkOverviewSizing.exitColumnCount(width: availableWidth)),
@@ -39,7 +39,7 @@ struct NetworkExitsView: View {
             }
         }.sheet(item: $sheet) { NetworkSheetContent(destination: $0).environmentObject(model) }
             .onAppear { refresh(model.stats) }
-            .onReceive(model.$stats.dropFirst()) { refresh($0) }
+            .onReceive(model.$snapshot.map(\.stats).dropFirst()) { refresh($0) }
             .onChange(of: model.isRunning) { _ in refresh(model.stats) }
             .onChange(of: proxyConfigured) { _ in refresh(model.stats) }
             .onChange(of: isActive) { active in
@@ -48,7 +48,7 @@ struct NetworkExitsView: View {
     }
     private var proxyCard: some View {
         let proxyDown = model.isProxyDown
-        let statusText = !proxyConfigured ? "未配置" : (proxyDown ? (model.proxyFailAction == "direct" ? "熔断 · 已切直连" : "代理熔断") : condition("proxy").title)
+        let statusText = !proxyConfigured ? "未配置" : (proxyDown ? model.snapshot.policy.label : condition("proxy").title)
         let statusTint = !proxyConfigured ? Theme.muted : (proxyDown ? Theme.coral : statusColor(condition("proxy")))
         let identity = model.stats?.health(for: "proxy")?.egressIdentity
         return Panel(accent: proxyDown ? Theme.coral : Theme.cyan) {
@@ -65,7 +65,7 @@ struct NetworkExitsView: View {
                         Text("\(identity.ip)\(place.isEmpty ? "" : " · \(place)")")
                             .font(.system(size: 10)).foregroundStyle(Theme.cyan).lineLimit(1)
                     } else {
-                        Text("故障兜底：\(model.proxyFailAction == "reject" ? "拒绝防泄漏" : model.proxyFailAction == "keep-proxy" ? "保持代理" : "自动切换直连")")
+                        Text("故障兜底：\(model.snapshot.policy.label)")
                             .font(.system(size: 10)).foregroundStyle(Theme.muted).lineLimit(1)
                     }
                 }.frame(height: 32, alignment: .topLeading)
@@ -77,7 +77,7 @@ struct NetworkExitsView: View {
                 probeStrip(for: "proxy")
                 Spacer(minLength: 0)
                 HStack {
-                    Button("配置代理源") { sheet = .proxy }
+                    Button(proxyConfigured ? "编辑代理源" : "配置代理源") { sheet = .proxy }
                     Spacer()
                     Button(testing ? "检测中…" : "测试代理") {
                         testing = true
@@ -163,7 +163,7 @@ struct NetworkExitsView: View {
                 StudioIcon(icon).frame(width: 17, height: 17).foregroundStyle(tint)
             }
             .frame(width: 30, height: 30)
-            Text(title).font(.system(size: 15, weight: .semibold))
+            Text(title).font(.system(size: 17, weight: .semibold))
             Spacer(minLength: 4)
             StudioTag(text: status, tint: statusTint ?? tint)
         }
@@ -175,14 +175,11 @@ struct NetworkExitsView: View {
     private func metric(_ title: String, value: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title).font(.system(size: 10)).foregroundStyle(Theme.muted)
-            Text(value).font(.system(size: 18, weight: .bold, design: .rounded)).monospacedDigit()
+            Text(value).font(.system(size: 21, weight: .bold, design: .rounded)).monospacedDigit()
                 .lineLimit(1).minimumScaleFactor(0.7)
         }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 8)
+        .padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.panelRaised.opacity(0.65))
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
     private func probeStrip(for exit: String) -> some View {
         let now = Date()

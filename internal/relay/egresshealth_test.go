@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -133,5 +134,29 @@ func TestEgressMonitorEndToEndProbeFailoverAndRecovery(t *testing.T) {
 	m.setProxy("", nil)
 	if m.isDown() {
 		t.Fatal("clearing proxy must clear outage")
+	}
+}
+
+func TestOutageSnapshotSeparatesProbeAndPolicy(t *testing.T) {
+	for _, action := range []string{"direct", "reject", "keep-proxy"} {
+		s := &Server{monitor: newEgressMonitor(newProxyHealth())}
+		s.SetProxyFailAction(action)
+		s.monitor.updatePortStatus(false)
+		s.monitor.updatePortStatus(true)
+		s.ReportProxyProbe(false)
+		s.ReportProxyProbe(false)
+		if !s.EgressHealth().ProxyDown || s.ProxyFailAction() != action {
+			t.Fatalf("inconsistent outage or policy for %s", action)
+		}
+		s.ReportProxyProbe(true)
+		after := s.EgressHealth()
+		if after.ProxyDown || !after.Since.IsZero() || len(after.Actions) != 4 {
+			t.Fatalf("unexpected recovery: %+v", after)
+		}
+		for _, event := range after.Actions {
+			if strings.Contains(event.Text, "直连") {
+				t.Fatalf("a monitor event cannot infer connection routing: %s", event.Text)
+			}
+		}
 	}
 }

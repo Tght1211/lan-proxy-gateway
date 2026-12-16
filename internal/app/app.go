@@ -117,6 +117,9 @@ func (a *App) SetEgress(ctx context.Context, e config.EgressConfig, probe bool) 
 	if e.Upstreams == nil && len(a.Cfg.Egress.Upstreams) > 0 {
 		e.Upstreams = slices.Clone(a.Cfg.Egress.Upstreams)
 	}
+	if e.UpstreamGroups == nil && len(a.Cfg.Egress.UpstreamGroups) > 0 {
+		e.UpstreamGroups = slices.Clone(a.Cfg.Egress.UpstreamGroups)
+	}
 	next.Egress = e
 	config.Normalize(&next)
 	if err := config.Validate(&next); err != nil {
@@ -427,19 +430,20 @@ type Status struct {
 	HTTPProxy        HTTPProxyStatus         `json:"http_proxy"`
 	LocalSystemProxy *LocalSystemProxyStatus `json:"local_system_proxy,omitempty"`
 	Configured       bool                    `json:"configured"`
-	Running         bool                 `json:"running"`
-	Egress          string               `json:"egress"`
-	Proxy           string               `json:"proxy,omitempty"` // "socks5 127.0.0.1:7897" when egress=proxy
-	Upstreams       []UpstreamStatus     `json:"upstreams,omitempty"`
-	Routing         []config.RoutingRule `json:"routing"`
-	DNS             DNSStatus            `json:"dns"`
-	QUICBlock       bool                 `json:"quic_block"`
-	IPv6Policy      string               `json:"ipv6_policy,omitempty"`
-	ProxyFailAction string               `json:"proxy_fail_action,omitempty"`
-	Gateway         gateway.Status       `json:"gateway"`
-	Ports           PortsStatus          `json:"ports"`
-	ConfigFile      string               `json:"config_file"`
-	LogFile         string               `json:"log_file"`
+	Running          bool                    `json:"running"`
+	Egress           string                  `json:"egress"`
+	Proxy            string                  `json:"proxy,omitempty"` // "socks5 127.0.0.1:7897" when egress=proxy
+	Upstreams        []UpstreamStatus        `json:"upstreams,omitempty"`
+	UpstreamGroups   []UpstreamGroupStatus   `json:"upstream_groups,omitempty"`
+	Routing          []config.RoutingRule    `json:"routing"`
+	DNS              DNSStatus               `json:"dns"`
+	QUICBlock        bool                    `json:"quic_block"`
+	IPv6Policy       string                  `json:"ipv6_policy,omitempty"`
+	ProxyFailAction  string                  `json:"proxy_fail_action,omitempty"`
+	Gateway          gateway.Status          `json:"gateway"`
+	Ports            PortsStatus             `json:"ports"`
+	ConfigFile       string                  `json:"config_file"`
+	LogFile          string                  `json:"log_file"`
 }
 
 type HTTPProxyStatus struct {
@@ -479,10 +483,11 @@ func (a *App) Status() Status {
 		HTTPProxy:        a.HTTPProxyStatus(),
 		LocalSystemProxy: &localProxy,
 		Configured:       a.Configured(),
-		Running:    a.Running(),
-		Egress:     a.Cfg.Egress.Mode,
-		Upstreams:  a.UpstreamStatuses(),
-		Routing:    append([]config.RoutingRule(nil), a.Cfg.Routing.Rules...),
+		Running:          a.Running(),
+		Egress:           a.Cfg.Egress.Mode,
+		Upstreams:        a.UpstreamStatuses(),
+		UpstreamGroups:   a.UpstreamGroupStatuses(),
+		Routing:          append([]config.RoutingRule{}, a.Cfg.Routing.Rules...),
 		DNS: DNSStatus{
 			Enabled: a.Cfg.DNS.Enabled,
 			Port:    a.Cfg.DNS.Port,

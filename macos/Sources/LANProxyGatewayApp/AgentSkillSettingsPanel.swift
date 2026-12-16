@@ -21,12 +21,19 @@ struct AgentSkillSettingsPanel: View {
     var body: some View {
         Panel {
             VStack(alignment: .leading, spacing: 14) {
-                Text("外部 Agent Skill").sectionLabel()
-                Text("让你自己的 AI Agent 查询网关、诊断连接，并按需管理分流、自学习、网络接入与代理配置。应用无需配置模型或 API Key。")
-                    .font(.caption).foregroundStyle(Theme.muted)
-                Text("1. 导出 Skill ZIP\n2. 将 ZIP 和安装说明交给支持 SKILL.md 的 Agent\n3. 安装后，通过对话管理本机网关")
-                    .font(.callout).fixedSize(horizontal: false, vertical: true)
-                Text("Agent 需要能够在网关所在电脑执行命令。Skill 含只读摘要与分类分页工具，不包含本机配置或密码。软件更新后请重新导出并同步更新 Agent 的 Skill。")
+                Label("外部 Agent Skill", systemImage: "sparkles").font(.system(size: 17, weight: .bold))
+                Text("使用自己的 AI Agent 查询和管理网关，应用无需配置模型或 API Key。")
+                    .font(.callout).foregroundStyle(Theme.muted)
+                HStack(spacing: 12) {
+                    ForEach(Array(["导出 Skill ZIP", "把文件和说明交给 Agent", "安装后通过对话管理"].enumerated()), id: \.offset) { index, text in
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("0\(index + 1)").font(.system(size: 21, weight: .bold, design: .rounded)).foregroundStyle(Theme.cyan)
+                            Text(text).font(.callout)
+                        }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Theme.panelRaised, in: RoundedRectangle(cornerRadius: 10))
+                    }
+                }
+                Text("Agent 需支持 SKILL.md，并能在网关所在电脑执行命令。Skill 含只读摘要与分类分页工具，不包含本机配置或密码。软件更新后请重新导出并同步更新 Agent 的 Skill。")
                     .font(.caption).foregroundStyle(Theme.muted)
                 HStack {
                     Button(exporting ? "导出中…" : "导出 Skill ZIP") { export() }

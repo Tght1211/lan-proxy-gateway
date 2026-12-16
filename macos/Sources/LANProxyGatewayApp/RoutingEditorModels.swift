@@ -76,19 +76,6 @@ struct RoutingEditorProjection {
     }
 }
 
-// Presets are templates: every insertion owns fresh draft identities.
-enum RoutingPresetInsertion {
-    static func rules(_ template: [RoutingRule], excluding existing: [RoutingRule]) -> [RoutingRule] {
-        var keys = Set(existing.map { "\($0.type)|\($0.value.lowercased())" })
-        return template.compactMap { rule in
-            guard keys.insert("\(rule.type)|\(rule.value.lowercased())").inserted else { return nil }
-            var copy = rule
-            copy.id = UUID()
-            return copy
-        }
-    }
-}
-
 // Grouping is a presentation detail. Keep the original global priority even
 // when rules from one group are interleaved with rules from other groups.
 enum RoutingDraftOrder {
@@ -309,23 +296,39 @@ func flattenGroups(_ groups: [RuleGroupDraft]) -> [RoutingRule] {
 }
 
 
-// Parses Clash-style rule lines ("DOMAIN-SUFFIX,example.com,DIRECT").
-// Unsupported types (PROCESS-NAME, ...) are skipped; unknown targets map to
-// proxy. A trailing "# 自动学习" comment restores the learned marker.
+// A two-field rule keeps the legacy proxy default. Never silently convert
+// an explicit but invalid target to a different exit.
+private func parseRuleAction(_ raw: String) -> String? {
+    switch raw.uppercased() {
+    case "DIRECT": return "direct"
+    case "REJECT", "REJECT-DROP", "BLOCK": return "reject"
+    case "PROXY": return "proxy"
+    default:
+        guard raw.uppercased().hasPrefix("PROXY:") else { return nil }
+        let name = raw.dropFirst(6).trimmingCharacters(in: .whitespaces).lowercased()
+        guard (1...32).contains(name.utf8.count),
+              !["proxy", "direct", "reject", "all"].contains(name),
+              name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") })
+        else { return nil }
+        return "proxy:\(name)"
+    }
+}
+
 let learnedRuleComment = "自动学习"
 
 func parseRuleLines(_ text: String) -> (rules: [RoutingRule], skipped: [String]) {
     var rules: [RoutingRule] = []
     var skipped: [String] = []
     var currentGroup = ""
-    for rawLine in text.split(separator: "\n", omittingEmptySubsequences: true) {
+    for (index, rawLine) in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).enumerated() {
+        func invalid(_ reason: String) { skipped.append("第 \(index + 1) 行\(reason)") }
         var line = rawLine.trimmingCharacters(in: .whitespaces)
         guard !line.isEmpty else { continue }
         if line.hasPrefix("#") || line.hasPrefix("//") {
             if let range = line.range(of: "== 分组:") {
                 let rest = line[range.upperBound...]
-                let name = rest.replacingOccurrences(of: "==", with: "").trimmingCharacters(in: .whitespaces)
-                currentGroup = name
+                let name = rest.trimmingCharacters(in: .whitespaces)
+                currentGroup = name.hasSuffix("==") ? name.dropLast(2).trimmingCharacters(in: .whitespaces) : name
             } else if line.contains("== 未分组 ==") {
                 currentGroup = ""
             }
@@ -337,14 +340,19 @@ func parseRuleLines(_ text: String) -> (rules: [RoutingRule], skipped: [String])
             learned = comment.contains(learnedRuleComment)
             line = String(line[..<hashIndex])
         }
-        line = line.trimmingCharacters(in: CharacterSet(charactersIn: "\"'，,"))
-            .trimmingCharacters(in: .whitespaces)
-        guard !line.isEmpty else { continue }
+        line = line.trimmingCharacters(in: .whitespaces)
+        if line.count > 1, (line.first == "\"" || line.first == "'"), line.last == line.first {
+            line = String(line.dropFirst().dropLast())
+        }
         let parts = line.replacingOccurrences(of: "，", with: ",")
-            .split(separator: ",", omittingEmptySubsequences: true)
+            .split(separator: ",", omittingEmptySubsequences: false)
             .map { $0.trimmingCharacters(in: .whitespaces) }
-        guard parts.count >= 2 else {
-            skipped.append(String(rawLine.prefix(40)))
+        guard parts.count >= 2, !parts[1].isEmpty else {
+            invalid("缺少规则值")
+            continue
+        }
+        guard parts.count <= 3 || (parts.count == 4 && parts[3].lowercased() == "no-resolve") else {
+            invalid("有多余字段")
             continue
         }
         let type: String
@@ -354,25 +362,12 @@ func parseRuleLines(_ text: String) -> (rules: [RoutingRule], skipped: [String])
         case "IP-CIDR", "IP-CIDR6": type = "ip-cidr"
 		case "SRC-IP": type = "src-ip"
         default:
-            skipped.append(String(rawLine.prefix(40)))
+            invalid("不支持该规则类型")
             continue
         }
-        let action: String
-        if parts.count < 3 {
-            action = "proxy"
-        } else {
-            let rawAction = parts[2].trimmingCharacters(in: .whitespaces)
-            let upper = rawAction.uppercased()
-            if upper == "DIRECT" {
-                action = "direct"
-            } else if upper == "REJECT" || upper == "REJECT-DROP" || upper == "BLOCK" {
-                action = "reject"
-            } else if upper.hasPrefix("PROXY:") {
-                let targetName = rawAction.dropFirst(6).trimmingCharacters(in: .whitespaces).lowercased()
-                action = targetName.isEmpty ? "proxy" : "proxy:\(targetName)"
-            } else {
-                action = "proxy"
-            }
+        guard let action = parseRuleAction(parts.count < 3 ? "PROXY" : parts[2]) else {
+            invalid("出口动作无效")
+            continue
         }
         rules.append(RoutingRule(type: type, value: parts[1], action: action, group: currentGroup, learned: learned))
     }

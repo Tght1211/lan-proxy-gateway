@@ -82,9 +82,10 @@ struct DeviceTrafficSheet: View {
         let sheetHeight = max(560, min(720, screenSize.height - 120))
         return VStack(alignment: .leading, spacing: 14) {
             HStack {
+                EditorSymbol("chart.bar.xaxis")
                 Text("设备流量明细").font(.title2.bold())
                 Spacer()
-                Button("完成") { dismiss() }
+                Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             if showsPolicy && !device.isEmpty {
                 HStack {
@@ -127,7 +128,7 @@ struct DeviceTrafficSheet: View {
                 Picker("出口", selection: $route) {
                     Text("代理").tag("proxy"); Text("直连").tag("direct"); Text("全部").tag("all")
                 }.pickerStyle(.segmented).frame(width: 210)
-                TextField("搜索服务或域名", text: $search).textFieldStyle(StudioFieldStyle())
+                ConsoleSearch(placeholder: "搜索服务或域名", text: $search)
             }
             if tab == "域名用量" {
                 Table(destinations) {
@@ -142,7 +143,7 @@ struct DeviceTrafficSheet: View {
                     TableColumn("合计") { Text(shortBytes($0.total)).fontWeight(.semibold) }.width(75)
                     TableColumn("连接") { Text("\($0.connections)") }.width(50)
                 }
-                if destinations.isEmpty { Text("此筛选范围暂无记录；设备产生新流量后会自动显示。").font(.caption).foregroundStyle(Theme.muted) }
+                .overlay { if destinations.isEmpty { emptyResults } }
             } else {
                 Text("以下为当前及最近连接，不受日期筛选影响；重启后清空。上方累计用量不会随连接记录清空。")
                     .font(.caption).foregroundStyle(Theme.muted)
@@ -156,7 +157,7 @@ struct DeviceTrafficSheet: View {
                     TableColumn("状态") { Text($0.outcome.label).help($0.failure) }.width(65)
                     TableColumn("上传") { Text(shortBytes($0.up)) }.width(70)
                     TableColumn("下载") { Text(shortBytes($0.down)) }.width(70)
-                }
+                }.overlay { if recent.isEmpty { emptyResults } }
             }
             Text("按设备 IP 统计经过本 App 的转发字节（上传＋下载）；直接绕过本 App 的流量无法统计。域名用量按日保存在本机，重启保留；HTTPS 不记录页面内容。")
                 .font(.caption2).foregroundStyle(Theme.muted)
@@ -164,11 +165,34 @@ struct DeviceTrafficSheet: View {
                 .font(.caption2).foregroundStyle(Theme.muted)
         }
         .padding(22).frame(width: sheetWidth, height: sheetHeight)
+        .background(Theme.canvasBackground).foregroundStyle(Theme.text)
+        .buttonStyle(StudioButtonStyle())
+        .onChange(of: device) { ip in
+            deviceName = model.deviceLabel(for: ip)
+        }
+        .onChange(of: endpoints) { options in
+            if !options.contains(endpoint) { endpoint = "" }
+        }
         .task {
             deviceName = model.deviceLabel(for: device)
             if let current = model.status?.proxy?.split(separator: " ").last.map(String.init), endpoints.contains(current) { endpoint = current }
         }
     }
+    private var emptyResults: some View {
+        VStack(spacing: 12) {
+            Text("当前筛选范围暂无记录").font(.callout).foregroundStyle(Theme.muted)
+            if !search.isEmpty || !endpoint.isEmpty || route != "all" || (tab == "域名用量" && period != "全部记录") {
+                Button("查看所有出口和时段") {
+                    search = ""
+                    endpoint = ""
+                    route = "all"
+                    period = "全部记录"
+                }
+            }
+        }
+        .padding(20).background(Theme.panel, in: RoundedRectangle(cornerRadius: Theme.radius))
+    }
+
     private func usageCard(_ title: String, _ entries: [DailyUsage], _ tint: Color) -> some View {
         let up = entries.reduce(Int64(0)) { $0 + $1.up }
         let down = entries.reduce(Int64(0)) { $0 + $1.down }

@@ -31,24 +31,25 @@ type ComponentHealth struct {
 }
 
 type StatsResponse struct {
-	Hotspot        *hotspot.Status              `json:"hotspot,omitempty"`
+	ProxyFailAction  string                       `json:"proxy_fail_action,omitempty"`
+	Hotspot          *hotspot.Status              `json:"hotspot,omitempty"`
 	UsageHistory     []relay.DailyUsage           `json:"usage_history"`
 	HTTPProxy        HTTPProxyStatus              `json:"http_proxy"`
 	LocalSystemProxy *LocalSystemProxyStatus      `json:"local_system_proxy,omitempty"`
 	SchemaVersion    int                          `json:"schema_version"`
-	Egress         string                       `json:"egress"`
-	Proxy          string                       `json:"proxy,omitempty"`
-	UptimeSec      int64                        `json:"uptime_sec"`
-	Relay          relay.Snapshot               `json:"relay"`
-	UDPRelay       *relay.UDPRelayStats         `json:"udp_relay,omitempty"`
-	DNS            *dns.Stats                   `json:"dns,omitempty"`
-	Health         HealthSnapshot               `json:"health"`
-	ExitHealth     map[string]HealthSnapshot    `json:"exit_health,omitempty"`
-	Fallback       *FallbackStats               `json:"fallback,omitempty"`
-	EgressHealth   *egressHealthJSON            `json:"egress_health,omitempty"`
-	DeviceAdaptive relay.DeviceAdaptiveSnapshot `json:"device_adaptive"`
-	Components     []ComponentHealth            `json:"components,omitempty"`
-	HostTUN        *HostTUNStatus               `json:"host_tun,omitempty"`
+	Egress           string                       `json:"egress"`
+	Proxy            string                       `json:"proxy,omitempty"`
+	UptimeSec        int64                        `json:"uptime_sec"`
+	Relay            relay.Snapshot               `json:"relay"`
+	UDPRelay         *relay.UDPRelayStats         `json:"udp_relay,omitempty"`
+	DNS              *dns.Stats                   `json:"dns,omitempty"`
+	Health           HealthSnapshot               `json:"health"`
+	ExitHealth       map[string]HealthSnapshot    `json:"exit_health,omitempty"`
+	Fallback         *FallbackStats               `json:"fallback,omitempty"`
+	EgressHealth     *egressHealthJSON            `json:"egress_health,omitempty"`
+	DeviceAdaptive   relay.DeviceAdaptiveSnapshot `json:"device_adaptive"`
+	Components       []ComponentHealth            `json:"components,omitempty"`
+	HostTUN          *HostTUNStatus               `json:"host_tun,omitempty"`
 }
 
 // egressHealthJSON exposes the global outage state and post-direct failures.
@@ -152,17 +153,23 @@ func (s *apiServer) handleStats(w http.ResponseWriter, r *http.Request) {
 	cfg := s.app.getCfg()
 	relaySrv, udpRelay, dnsSrv := s.rt.services()
 	localProxy := s.app.localSystemProxyStatus(&s.rt.localProxyGuard)
+	exits := s.app.exitHealth(cfg.Egress.Mode)
+	primary, ok := exits[cfg.Egress.Mode]
+	if !ok {
+		primary = HealthSnapshot{Healthy: true}
+	}
 	resp := StatsResponse{
+		ProxyFailAction:  relaySrv.ProxyFailAction(),
 		UsageHistory:     s.rt.tracker.UsageHistory(),
 		HTTPProxy:        s.app.HTTPProxyStatus(),
 		LocalSystemProxy: &localProxy,
 		SchemaVersion:    3,
-		Egress:         cfg.Egress.Mode,
-		UptimeSec:      int64(time.Since(s.started).Seconds()),
-		Relay:          s.rt.tracker.Snapshot(),
-		Health:         s.app.Health(),
-		ExitHealth:     s.app.ExitHealth(),
-		DeviceAdaptive: relaySrv.DeviceAdaptiveHealth(),
+		Egress:           cfg.Egress.Mode,
+		UptimeSec:        int64(time.Since(s.started).Seconds()),
+		Relay:            s.rt.tracker.Snapshot(),
+		Health:           primary,
+		ExitHealth:       exits,
+		DeviceAdaptive:   relaySrv.DeviceAdaptiveHealth(),
 	}
 	if cfg.Gateway.AccessMode == "hotspot" {
 		st := s.app.Gateway.HotspotStatus()

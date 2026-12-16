@@ -1,7 +1,7 @@
 import Foundation
 
 @main struct ModelDecodingTests {
-    static func main() throws { try ModelDecodingTests().testHTTPProxyCompatibility(); try ModelDecodingTests().testLocalSystemProxyCompatibility(); try ModelDecodingTests().testUsageCompatibility(); try ModelDecodingTests().testIngressCompatibility(); try ModelDecodingTests().testHotspotCompatibility(); try ModelDecodingTests().testHotspotControlStates(); try ModelDecodingTests().testPlayBridgeMetrics(); ModelDecodingTests().testThroughputWindows(); ModelDecodingTests().testUsageDates(); try ModelDecodingTests().testResponseOutcomes(); print("Model decoding tests passed") }
+    static func main() throws { try ModelDecodingTests().testHTTPProxyCompatibility(); try ModelDecodingTests().testLocalSystemProxyCompatibility(); try ModelDecodingTests().testUpstreamGroupsAndTestResults(); try ModelDecodingTests().testUsageCompatibility(); try ModelDecodingTests().testIngressCompatibility(); try ModelDecodingTests().testHotspotCompatibility(); try ModelDecodingTests().testHotspotControlStates(); try ModelDecodingTests().testPlayBridgeMetrics(); ModelDecodingTests().testThroughputWindows(); ModelDecodingTests().testUsageDates(); try ModelDecodingTests().testResponseOutcomes(); print("Model decoding tests passed") }
     func testHTTPProxyCompatibility() throws {
         let old = #"{"enabled":true,"port":17890,"auth":"basic","username":"user","password_set":true}"#
         let legacy = try JSONDecoder().decode(LANHTTPProxyStatus.self, from: Data(old.utf8))
@@ -17,6 +17,23 @@ import Foundation
         let conflictJSON = #"{"supported":true,"enabled":false,"desired":true,"guard":false,"port":17890,"current":"http 127.0.0.1:7897","conflict":true}"#
         let conflict = try JSONDecoder().decode(LocalSystemProxyStatus.self, from: Data(conflictJSON.utf8))
         precondition(conflict.supported && !conflict.enabled && conflict.desired == true && conflict.guardEnabled == false && conflict.conflict == true && conflict.current == "http 127.0.0.1:7897")
+    }
+    func testUpstreamGroupsAndTestResults() throws {
+        let statusJSON = #"{"configured":true,"running":true,"egress":"proxy","proxy":"http 127.0.0.1:7897","upstreams":[{"name":"cc","type":"http","host":"landing.example.com","port":4443,"tls":true,"via":"proxy"}],"upstream_groups":[{"name":"ai","enabled":false,"active":"cc","members":["cc","us"]}],"dns":{"enabled":true,"port":1053,"hijack":false,"fake_ip":true},"quic_block":true,"gateway":{"IPForward":true,"Interface":"en0","LocalIP":"192.168.1.10","Router":"192.168.1.1"},"ports":{"redir":17892,"api":19090,"dns":1053},"config_file":"test.yaml","log_file":"test.log"}"#
+        let status = try JSONDecoder().decode(GatewayStatus.self, from: Data(statusJSON.utf8))
+        precondition(status.upstreamGroups?.count == 1)
+        let grp = status.upstreamGroups![0]
+        precondition(grp.name == "ai" && !grp.enabled && grp.active == "cc" && grp.members == ["cc", "us"] && grp.actionValue == "proxy:ai")
+
+        let testJSON = #"{"ok":true,"name":"cc","via":"proxy","via_endpoint":"http 127.0.0.1:7897","via_ok":true,"via_latency_ms":12,"latency_ms":1450,"egress_identity":{"ip":"203.0.113.42","country_code":"US","region":"California","city":"Los Angeles","isp":"TestISP","checked_at":"2026-12-15T19:50:02.971224+08:00"}}"#
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let testRes = try decoder.decode(UpstreamTestResult.self, from: Data(testJSON.utf8))
+        precondition(testRes.ok && testRes.via == "proxy" && testRes.viaEndpoint == "http 127.0.0.1:7897" && testRes.viaOK == true && testRes.viaLatencyMS == 12 && testRes.latencyMS == 1450 && testRes.egressIdentity?.ip == "203.0.113.42")
+
+        let migJSON = #"{"mode":"copy","from":"proxy:cc","to":"proxy:us","affected":12,"skipped":2}"#
+        let mig = try JSONDecoder().decode(RuleMigrationResult.self, from: Data(migJSON.utf8))
+        precondition(mig.mode == "copy" && mig.from == "proxy:cc" && mig.to == "proxy:us" && mig.affected == 12 && mig.skipped == 2)
     }
     func testUsageDates() {
         let date = ISO8601DateFormatter().date(from: "2026-01-01T00:30:00Z")!

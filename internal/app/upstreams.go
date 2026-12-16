@@ -6,11 +6,15 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/tght/lan-proxy-gateway/internal/config"
 	"github.com/tght/lan-proxy-gateway/internal/relay"
 )
+
+// upstreamProbeTarget defaults to probeTarget and may be overridden in tests.
+var upstreamProbeTarget = probeTarget
 
 // UpstreamStatus is the redacted view of a NamedUpstream exposed in status JSON.
 type UpstreamStatus struct {
@@ -41,15 +45,58 @@ type UpstreamInput struct {
 	Via            string `json:"via,omitempty"`
 }
 
-// UpstreamTestResult reports latency and observed public exit identity for a
-// candidate secondary or chained proxy upstream.
+// UpstreamTestResult reports latency, previous-hop path status, and observed
+// public exit identity for a candidate secondary or chained proxy upstream.
 type UpstreamTestResult struct {
 	OK             bool            `json:"ok"`
 	Name           string          `json:"name"`
 	Via            string          `json:"via"`
+	ViaEndpoint    string          `json:"via_endpoint,omitempty"`
+	ViaOK          bool            `json:"via_ok,omitempty"`
+	ViaLatencyMS   int64           `json:"via_latency_ms,omitempty"`
 	LatencyMS      int64           `json:"latency_ms,omitempty"`
 	EgressIdentity *EgressIdentity `json:"egress_identity,omitempty"`
 	Error          string          `json:"error,omitempty"`
+}
+
+// UpstreamGroupStatus exposes a configured upstream selector group in status JSON.
+type UpstreamGroupStatus struct {
+	Name    string   `json:"name"`
+	Enabled bool     `json:"enabled"`
+	Active  string   `json:"active,omitempty"`
+	Members []string `json:"members"`
+}
+
+// UpstreamGroupInput carries create/update payloads for an upstream group.
+type UpstreamGroupInput struct {
+	Name    string   `json:"name"`
+	Enabled bool     `json:"enabled"`
+	Active  string   `json:"active,omitempty"`
+	Members []string `json:"members"`
+}
+
+// RuleMigrationResult summarizes a bulk rule switch or copy operation.
+type RuleMigrationResult struct {
+	Mode     string `json:"mode"` // switch | copy
+	From     string `json:"from"`
+	To       string `json:"to"`
+	Affected int    `json:"affected"`
+	Skipped  int    `json:"skipped,omitempty"`
+}
+
+type trackedViaDialer struct {
+	inner     relay.Dialer
+	connected atomic.Bool
+	latencyMS atomic.Int64
+}
+
+func (d *trackedViaDialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	start := time.Now()
+	conn, err := d.inner.DialContext(ctx, network, addr)
+	if err == nil && d.connected.CompareAndSwap(false, true) {
+		d.latencyMS.Store(time.Since(start).Milliseconds())
+	}
+	return conn, err
 }
 
 func (a *App) UpstreamStatuses() []UpstreamStatus {
@@ -72,6 +119,287 @@ func (a *App) UpstreamStatuses() []UpstreamStatus {
 		})
 	}
 	return out
+}
+
+func (a *App) UpstreamGroupStatuses() []UpstreamGroupStatus {
+	groups := a.getCfg().Egress.UpstreamGroups
+	if len(groups) == 0 {
+		return nil
+	}
+	out := make([]UpstreamGroupStatus, 0, len(groups))
+	for _, g := range groups {
+		members := make([]string, len(g.Members))
+		copy(members, g.Members)
+		out = append(out, UpstreamGroupStatus{
+			Name:    g.Name,
+			Enabled: g.IsEnabled(),
+			Active:  g.Active,
+			Members: members,
+		})
+	}
+	return out
+}
+
+// SetUpstreamGroups atomically replaces egress.upstream_groups and hot-reloads
+// a running daemon.
+func (a *App) SetUpstreamGroups(inputs []UpstreamGroupInput) error {
+	_, err := a.updateConfig(func(next *config.Config) (bool, error) {
+		resolved := make([]config.UpstreamGroup, 0, len(inputs))
+		for _, in := range inputs {
+			resolved = append(resolved, resolveUpstreamGroupInput(in))
+		}
+		next.Egress.UpstreamGroups = resolved
+		return true, nil
+	})
+	if err != nil {
+		return err
+	}
+	a.pokeReload()
+	return nil
+}
+
+// UpsertUpstreamGroup adds a new upstream group or updates an existing one by name.
+func (a *App) UpsertUpstreamGroup(in UpstreamGroupInput) error {
+	_, err := a.updateConfig(func(next *config.Config) (bool, error) {
+		resolved := resolveUpstreamGroupInput(in)
+		replaced := false
+		for i := range next.Egress.UpstreamGroups {
+			if strings.EqualFold(next.Egress.UpstreamGroups[i].Name, resolved.Name) {
+				next.Egress.UpstreamGroups[i] = resolved
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			next.Egress.UpstreamGroups = append(next.Egress.UpstreamGroups, resolved)
+		}
+		return true, nil
+	})
+	if err != nil {
+		return err
+	}
+	a.pokeReload()
+	return nil
+}
+
+// SelectUpstreamGroupActive switches the active member of an upstream group and
+// hot-reloads the daemon without touching any routing rules.
+func (a *App) SelectUpstreamGroupActive(groupName, memberName string) error {
+	gTarget := strings.ToLower(strings.TrimSpace(groupName))
+	mTarget := strings.ToLower(strings.TrimSpace(memberName))
+	if gTarget == "" || mTarget == "" {
+		return fmt.Errorf("请指定节点组名称与要切换的成员节点")
+	}
+	_, err := a.updateConfig(func(next *config.Config) (bool, error) {
+		for i := range next.Egress.UpstreamGroups {
+			if strings.EqualFold(next.Egress.UpstreamGroups[i].Name, gTarget) {
+				next.Egress.UpstreamGroups[i].Active = mTarget
+				return true, nil
+			}
+		}
+		return false, fmt.Errorf("未找到名为 %q 的节点组", gTarget)
+	})
+	if err != nil {
+		return err
+	}
+	a.pokeReload()
+	return nil
+}
+
+// SetUpstreamGroupEnabled toggles whether an upstream group actively routes to
+// its selected chained node. When disabled, rules targeting this group actively
+// degrade straight to the primary proxy without dialing any chained node.
+func (a *App) SetUpstreamGroupEnabled(groupName string, enabled bool) error {
+	gTarget := strings.ToLower(strings.TrimSpace(groupName))
+	if gTarget == "" {
+		return fmt.Errorf("请指定节点组名称")
+	}
+	_, err := a.updateConfig(func(next *config.Config) (bool, error) {
+		for i := range next.Egress.UpstreamGroups {
+			if strings.EqualFold(next.Egress.UpstreamGroups[i].Name, gTarget) {
+				next.Egress.UpstreamGroups[i].Enabled = config.BoolPtr(enabled)
+				return true, nil
+			}
+		}
+		return false, fmt.Errorf("未找到名为 %q 的节点组", gTarget)
+	})
+	if err != nil {
+		return err
+	}
+	a.pokeReload()
+	return nil
+}
+
+// RemoveUpstreamGroup deletes an upstream group by name unless routing rules
+// still reference it.
+func (a *App) RemoveUpstreamGroup(name string) error {
+	target := strings.ToLower(strings.TrimSpace(name))
+	if target == "" {
+		return fmt.Errorf("请指定要删除的节点组名")
+	}
+	_, err := a.updateConfig(func(next *config.Config) (bool, error) {
+		found := false
+		kept := make([]config.UpstreamGroup, 0, len(next.Egress.UpstreamGroups))
+		for _, g := range next.Egress.UpstreamGroups {
+			if strings.EqualFold(g.Name, target) {
+				found = true
+				continue
+			}
+			kept = append(kept, g)
+		}
+		if !found {
+			return false, fmt.Errorf("未找到名为 %q 的节点组", target)
+		}
+		next.Egress.UpstreamGroups = kept
+		return true, nil
+	})
+	if err != nil {
+		return err
+	}
+	a.pokeReload()
+	return nil
+}
+
+// SwitchRoutingAction retargets every routing rule matching fromAction to
+// toAction in place, preserving rule order and group labels.
+func (a *App) SwitchRoutingAction(fromAction, toAction string) (RuleMigrationResult, error) {
+	from := strings.ToLower(strings.TrimSpace(fromAction))
+	to := strings.ToLower(strings.TrimSpace(toAction))
+	res := RuleMigrationResult{Mode: "switch", From: from, To: to}
+	if from == "" || to == "" {
+		return res, fmt.Errorf("请指定来源出口和目标出口动作")
+	}
+	if from == to {
+		return res, nil
+	}
+	changed, err := a.updateConfig(func(next *config.Config) (bool, error) {
+		if err := validateRuleTargetAction(next, to); err != nil {
+			return false, err
+		}
+		affected := 0
+		for i := range next.Routing.Rules {
+			if strings.EqualFold(strings.TrimSpace(next.Routing.Rules[i].Action), from) {
+				next.Routing.Rules[i].Action = to
+				affected++
+			}
+		}
+		res.Affected = affected
+		return affected > 0, nil
+	})
+	if err != nil {
+		return res, err
+	}
+	if changed {
+		a.pokeReload()
+	}
+	return res, nil
+}
+
+// CopyRoutingAction duplicates all rules matching fromAction into new rules
+// targeting toAction, skipping entries that already exist for toAction.
+func (a *App) CopyRoutingAction(fromAction, toAction, targetGroup string) (RuleMigrationResult, error) {
+	from := strings.ToLower(strings.TrimSpace(fromAction))
+	to := strings.ToLower(strings.TrimSpace(toAction))
+	targetGroup = strings.TrimSpace(targetGroup)
+	res := RuleMigrationResult{Mode: "copy", From: from, To: to}
+	if from == "" || to == "" {
+		return res, fmt.Errorf("请指定来源出口和目标出口动作")
+	}
+	if from == to {
+		return res, fmt.Errorf("来源出口与目标出口不能相同")
+	}
+	changed, err := a.updateConfig(func(next *config.Config) (bool, error) {
+		if err := validateRuleTargetAction(next, to); err != nil {
+			return false, err
+		}
+		existingTo := make(map[string]struct{}, len(next.Routing.Rules))
+		for _, r := range next.Routing.Rules {
+			if strings.EqualFold(strings.TrimSpace(r.Action), to) {
+				key := strings.ToLower(strings.TrimSpace(r.Type)) + "\x00" + strings.ToLower(strings.Trim(strings.TrimSpace(r.Value), "."))
+				existingTo[key] = struct{}{}
+			}
+		}
+		toLabel := to
+		if name, ok := config.ParseProxyAction(to); ok {
+			toLabel = name
+		}
+		var clones []config.RoutingRule
+		skipped := 0
+		for _, r := range next.Routing.Rules {
+			if !strings.EqualFold(strings.TrimSpace(r.Action), from) {
+				continue
+			}
+			key := strings.ToLower(strings.TrimSpace(r.Type)) + "\x00" + strings.ToLower(strings.Trim(strings.TrimSpace(r.Value), "."))
+			if _, dup := existingTo[key]; dup {
+				skipped++
+				continue
+			}
+			existingTo[key] = struct{}{}
+			grp := targetGroup
+			if grp == "" {
+				if r.Group != "" {
+					grp = fmt.Sprintf("%s · %s", r.Group, toLabel)
+				} else {
+					grp = fmt.Sprintf("复制规则 · %s", toLabel)
+				}
+			}
+			clones = append(clones, config.RoutingRule{
+				Type:    r.Type,
+				Value:   r.Value,
+				Action:  to,
+				Group:   grp,
+				Learned: false,
+			})
+		}
+		res.Affected = len(clones)
+		res.Skipped = skipped
+		if len(clones) == 0 {
+			return false, nil
+		}
+		next.Routing.Rules = append(next.Routing.Rules, clones...)
+		return true, nil
+	})
+	if err != nil {
+		return res, err
+	}
+	if changed {
+		a.pokeReload()
+	}
+	return res, nil
+}
+
+func validateRuleTargetAction(cfg *config.Config, action string) error {
+	switch action {
+	case config.EgressProxy, config.EgressDirect, config.RouteReject:
+		return nil
+	default:
+		name, ok := config.ParseProxyAction(action)
+		if !ok {
+			return fmt.Errorf("不支持的目标出口动作: %q", action)
+		}
+		for _, u := range cfg.Egress.Upstreams {
+			if strings.EqualFold(u.Name, name) {
+				return nil
+			}
+		}
+		for _, g := range cfg.Egress.UpstreamGroups {
+			if strings.EqualFold(g.Name, name) {
+				return nil
+			}
+		}
+		return fmt.Errorf("目标出口 %q 不存在", name)
+	}
+}
+
+func resolveUpstreamGroupInput(in UpstreamGroupInput) config.UpstreamGroup {
+	members := make([]string, len(in.Members))
+	copy(members, in.Members)
+	return config.UpstreamGroup{
+		Name:    strings.ToLower(strings.TrimSpace(in.Name)),
+		Enabled: config.BoolPtr(in.Enabled),
+		Active:  strings.ToLower(strings.TrimSpace(in.Active)),
+		Members: members,
+	}
 }
 
 // SetUpstreams replaces egress.upstreams atomically, preserving secrets when
@@ -202,13 +530,16 @@ func (a *App) TestUpstream(ctx context.Context, input UpstreamInput) UpstreamTes
 		return res
 	}
 	var primary relay.Dialer
+	var viaTracker *trackedViaDialer
 	if u.Via == config.UpstreamViaProxy {
-		var err error
-		primary, err = buildProxyDialer(cfg.Egress.Proxy)
+		basePrimary, err := buildProxyDialer(cfg.Egress.Proxy)
 		if err != nil {
-			res.Error = fmt.Sprintf("前置主代理配置无效: %v", err)
+			res.Error = fmt.Sprintf("前置主代理配置无效，无法通过上一个节点的网络测试: %v", err)
 			return res
 		}
+		res.ViaEndpoint = fmt.Sprintf("%s %s:%d", cfg.Egress.Proxy.Type, cfg.Egress.Proxy.Host, cfg.Egress.Proxy.Port)
+		viaTracker = &trackedViaDialer{inner: basePrimary}
+		primary = viaTracker
 	}
 	d, err := buildSingleUpstreamDialer(u, primary)
 	if err != nil {
@@ -219,14 +550,28 @@ func (a *App) TestUpstream(ctx context.Context, input UpstreamInput) UpstreamTes
 	probeCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	start := time.Now()
-	if err := relay.Probe(probeCtx, d, probeTarget); err != nil {
-		res.Error = err.Error()
+	if err := relay.Probe(probeCtx, d, upstreamProbeTarget); err != nil {
+		if viaTracker != nil {
+			res.ViaOK = viaTracker.connected.Load()
+			res.ViaLatencyMS = viaTracker.latencyMS.Load()
+			if !res.ViaOK {
+				res.Error = fmt.Sprintf("前置主代理（%s）连接失败: %v", res.ViaEndpoint, err)
+			} else {
+				res.Error = fmt.Sprintf("已通过前置主代理（%s）发起连接，但目标节点失败: %v", res.ViaEndpoint, err)
+			}
+		} else {
+			res.Error = err.Error()
+		}
 		return res
+	}
+	if viaTracker != nil {
+		res.ViaOK = viaTracker.connected.Load()
+		res.ViaLatencyMS = viaTracker.latencyMS.Load()
 	}
 	res.OK = true
 	res.LatencyMS = time.Since(start).Milliseconds()
 
-	idCtx, idCancel := context.WithTimeout(ctx, 8*time.Second)
+	idCtx, idCancel := context.WithTimeout(ctx, 6*time.Second)
 	defer idCancel()
 	if identity, idErr := lookupEgressIdentity(idCtx, d); idErr == nil {
 		res.EgressIdentity = identity
@@ -242,6 +587,12 @@ func resolveUpstreamInput(in UpstreamInput, existing map[string]config.NamedUpst
 			password = prev.Password
 		}
 	}
+	via := strings.ToLower(strings.TrimSpace(in.Via))
+	if via == "" {
+		if prev, ok := existing[name]; ok && prev.Via != "" {
+			via = prev.Via
+		}
+	}
 	return config.NamedUpstream{
 		Name:           name,
 		Type:           strings.ToLower(strings.TrimSpace(in.Type)),
@@ -251,7 +602,7 @@ func resolveUpstreamInput(in UpstreamInput, existing map[string]config.NamedUpst
 		Password:       password,
 		TLS:            in.TLS,
 		SkipCertVerify: in.SkipCertVerify,
-		Via:            strings.ToLower(strings.TrimSpace(in.Via)),
+		Via:            via,
 	}
 }
 
@@ -310,13 +661,13 @@ func buildSingleUpstreamDialer(u config.NamedUpstream, primary relay.Dialer) (re
 }
 
 func buildNamedDialers(e config.EgressConfig, primary relay.Dialer) map[string]relay.NamedDialer {
-	if len(e.Upstreams) == 0 {
+	if len(e.Upstreams) == 0 && len(e.UpstreamGroups) == 0 {
 		return nil
 	}
 	if primary == nil && e.Proxy.Host != "" && e.Proxy.Port > 0 {
 		primary, _ = buildProxyDialer(e.Proxy)
 	}
-	out := make(map[string]relay.NamedDialer, len(e.Upstreams))
+	out := make(map[string]relay.NamedDialer, len(e.Upstreams)+len(e.UpstreamGroups))
 	for _, u := range e.Upstreams {
 		d, err := buildSingleUpstreamDialer(u, primary)
 		if err != nil {
@@ -325,6 +676,24 @@ func buildNamedDialers(e config.EgressConfig, primary relay.Dialer) map[string]r
 		out[u.Name] = relay.NamedDialer{
 			Dialer:   d,
 			Endpoint: fmt.Sprintf("%s · %s:%d", u.Name, u.Host, u.Port),
+		}
+	}
+	for _, g := range e.UpstreamGroups {
+		if !g.IsEnabled() {
+			// Disabled group: omit from named map so rules targeting proxy:<group>
+			// actively degrade straight to the primary proxy without dialing any
+			// chained node.
+			continue
+		}
+		active := strings.ToLower(strings.TrimSpace(g.Active))
+		if active == "" && len(g.Members) > 0 {
+			active = g.Members[0]
+		}
+		if nd, ok := out[active]; ok && nd.Dialer != nil {
+			out[g.Name] = relay.NamedDialer{
+				Dialer:   nd.Dialer,
+				Endpoint: fmt.Sprintf("%s→%s", g.Name, nd.Endpoint),
+			}
 		}
 	}
 	return out

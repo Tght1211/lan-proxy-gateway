@@ -91,8 +91,17 @@ struct SheetFrame<Content: View>: View {
         let size = sizing.fittedSize(contentHeight: measurements.content, headerHeight: measurements.header,
                                      availableWidth: screenSize.width - 80, availableHeight: screenSize.height - 120)
         VStack(spacing: 0) {
-            HStack { Text(title).font(.title3.weight(.semibold)); Spacer(); Button { dismiss() } label: { Image(systemName: "xmark") }.buttonStyle(.plain).accessibilityLabel("关闭") }.padding(22)
+            HStack {
+                GatewayMark().frame(width: 28, height: 28)
+                Text(title).font(.system(size: 18, weight: .bold))
+                Spacer()
+                Button { dismiss() } label: {
+                    Image(systemName: "xmark").font(.callout.weight(.medium))
+                        .frame(width: 28, height: 28).background(Theme.panelRaised, in: Circle())
+                }.buttonStyle(.plain).accessibilityLabel("关闭").keyboardShortcut(.cancelAction)
+            }.padding(.horizontal, 22).padding(.vertical, 15)
                 .fixedSize(horizontal: false, vertical: true)
+                .background(Theme.sidebar)
                 .background(GeometryReader { geometry in
                     Color.clear.preference(key: SheetFrameMeasurementsKey.self, value: SheetFrameMeasurements(header: geometry.size.height))
                 })

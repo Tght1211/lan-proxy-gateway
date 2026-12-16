@@ -3,6 +3,7 @@ package cmd
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/fatih/color"
 	"github.com/spf13/cobra"
@@ -48,6 +49,16 @@ var statusCmd = &cobra.Command{
 					via = "链式·经主代理"
 				}
 				fmt.Printf("    - %-12s %-6s %s:%d [%s]\n", u.Name, proto, u.Host, u.Port, via)
+			}
+		}
+		if len(s.UpstreamGroups) > 0 {
+			fmt.Printf("  链式节点组 (%d 个):\n", len(s.UpstreamGroups))
+			for _, g := range s.UpstreamGroups {
+				state := fmt.Sprintf("启用 · 当前=%s", g.Active)
+				if !g.Enabled {
+					state = "已关闭 · 主动降级走主代理"
+				}
+				fmt.Printf("    - %-12s [%s] 成员: %s\n", g.Name, state, strings.Join(g.Members, ", "))
 			}
 		}
 		fmt.Println()

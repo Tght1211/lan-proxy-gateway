@@ -45,186 +45,218 @@ struct ConnectionsView: View {
         }
     }
 
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Image(systemName: "magnifyingglass").foregroundStyle(Theme.muted)
-                TextField("搜索设备、服务或域名", text: $search).textFieldStyle(.plain)
-                    .frame(minWidth: 180)
-                Divider().frame(height: 22)
-                StudioSelect(title:"设备筛选",selection:$deviceFilter,options:[("全部设备","全部设备")]+projection.devices.map{($0,model.effectiveDeviceLabel(for:$0).nonEmpty ?? $0)}).frame(width:150)
-                StudioSelect(title:"出口筛选",selection:$routeFilter,options:["全部出口","代理","直连","拒绝"].map{($0,$0)}).frame(width:120)
-                Toggle("仅未解析域名", isOn: $unresolvedOnly).toggleStyle(.checkbox).font(.caption)
-                Image(systemName: "info.circle").foregroundStyle(Theme.muted)
-                    .help("设备直接连接 IP，或 DNS 映射不可用时无法还原域名。仍会记录目标 IP、端口、流量、时间和出口；HTTPS 加密下无法识别具体操作内容。")
-                Spacer(minLength: 8)
-                Button { togglePause() } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: paused ? "play.fill" : "pause.fill")
-                            .font(.system(size: 10))
-                        Text(paused ? "已暂停 · 点击恢复" : "暂停刷新")
-                            .font(.system(size: 11.5, weight: .medium))
-                    }
-                    .foregroundStyle(paused ? Theme.yellow : Theme.muted)
-                    .padding(.horizontal, 10)
-                    .frame(height: 26)
-                    .background(paused ? Theme.yellow.opacity(0.14) : Theme.panelRaised)
-                    .overlay(RoundedRectangle(cornerRadius: Theme.radiusSmall).stroke(paused ? Theme.yellow.opacity(0.45) : Theme.border, lineWidth: Theme.borderWidth))
-                    .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSmall))
-                }
-                .buttonStyle(.plain)
-                .help(paused ? "恢复每 3 秒自动更新连接列表" : "冻结当前列表便于排查与点击操作")
-                Text("\(projection.connections.count) 条记录").font(.caption).foregroundStyle(Theme.muted).monospacedDigit()
-            }
-            .padding(.horizontal, 16).frame(height: 44).background(Theme.panel)
-            Divider().overlay(Theme.border)
+    @State private var inspected: ConnectionInfo?
+    private var hasFilters: Bool { filter != ConnectionListFilter() }
 
+    private func resetFilters() {
+        let base = ConnectionListFilter()
+        search = base.search
+        outcomeFilter = base.outcome
+        deviceFilter = base.device
+        routeFilter = base.route
+        unresolvedOnly = base.unresolvedOnly
+    }
+
+    private var filters: some View {
+        let options = projection.devices.map { ip in
+            (ip, model.effectiveDeviceLabel(for: ip).nonEmpty.map { "\($0) · \(ip)" } ?? ip)
+        }
+        return HStack(spacing: 12) {
+            ConsoleSearch(placeholder: "设备、服务或域名", text: $search)
+            StudioSelect(title: "设备", selection: $deviceFilter, options: [("全部设备", "全部设备")] + options, compact: true)
+                .frame(width: 158)
+            StudioSelect(title: "出口", selection: $routeFilter,
+                         options: ["全部出口","代理","直连","拒绝"].map { ($0, $0) }, compact: true)
+                .frame(width: 104)
+            Toggle("仅未解析域名", isOn: $unresolvedOnly).toggleStyle(.checkbox).font(.callout)
+                .help("设备直接连接 IP，或缺少 DNS 映射时，无法还原域名。")
+            Button("重置", action: resetFilters).disabled(!hasFilters)
+        }
+    }
+
+    private var outcomes: some View {
+        let choices: [(String, Color)] = [
+            ("全部", Theme.cyan), ("等待响应", Theme.muted), ("活跃", Theme.cyan), ("成功", Theme.lime),
+            ("无数据", Theme.muted), ("失败", Theme.yellow), ("拒绝", Theme.coral), ("出口回退", Theme.yellow)
+        ]
+        return HStack(spacing: 0) {
+            ForEach(choices, id: \.0) { key, color in
+                OutcomeChip(label: key == "成功" ? "已响应" : key, count: projection.counts[key, default: 0],
+                            color: color, selected: outcomeFilter == key) { outcomeFilter = key }
+            }
+        }
+        .padding(5)
+        .background(Theme.panel, in: RoundedRectangle(cornerRadius: Theme.radius))
+        .overlay(RoundedRectangle(cornerRadius: Theme.radius).stroke(Theme.border))
+    }
+
+    private var footer: some View {
+        HStack(spacing: 12) {
+            Text("\(projection.connections.count) 条\(paused ? " · 已暂停" : "")")
+                .foregroundStyle(paused ? Theme.yellow : Theme.muted)
+            Divider().frame(height: 13)
+            Text("整体响应率 \(projection.responseRate)").foregroundStyle(Theme.text)
+                .help("在设备、出口和搜索条件内，已收到数据且未拒绝的连接占全部记录的比例。包含等待响应的记录，切换结果分类不改变该比例。")
+            Spacer()
+            Text("点按目标查看详情，右键设置分流").foregroundStyle(Theme.muted)
+            FallbackLearningBadge()
+        }.font(.caption).monospacedDigit()
+    }
+
+    @ViewBuilder private var emptyState: some View {
+        if projection.connections.isEmpty {
             VStack(spacing: 12) {
-                HStack(spacing: 8) {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            OutcomeChip(label: "全部", count: projection.total, color: Theme.muted,
-                                        selected: outcomeFilter == "全部") { outcomeFilter = "全部" }
-                            OutcomeChip(label: "等待响应", count: projection.counts["等待响应", default: 0], color: Theme.muted,
-                                        selected: outcomeFilter == "等待响应") { outcomeFilter = "等待响应" }
-                            OutcomeChip(label: "活跃", count: projection.counts["活跃", default: 0], color: Theme.cyan,
-                                        selected: outcomeFilter == "活跃") { outcomeFilter = "活跃" }
-                            OutcomeChip(label: "已响应", count: projection.counts["成功", default: 0], color: Theme.lime,
-                                        selected: outcomeFilter == "成功") { outcomeFilter = "成功" }
-                            OutcomeChip(label: "无数据", count: projection.counts["无数据", default: 0], color: Theme.muted,
-                                        selected: outcomeFilter == "无数据") { outcomeFilter = "无数据" }
-                            OutcomeChip(label: "失败", count: projection.counts["失败", default: 0], color: Theme.yellow,
-                                        selected: outcomeFilter == "失败") { outcomeFilter = "失败" }
-                            OutcomeChip(label: "拒绝", count: projection.counts["拒绝", default: 0], color: Theme.coral,
-                                        selected: outcomeFilter == "拒绝") { outcomeFilter = "拒绝" }
-                            OutcomeChip(label: "出口回退", count: projection.counts["出口回退", default: 0], color: Theme.yellow,
-                                        selected: outcomeFilter == "出口回退") { outcomeFilter = "出口回退" }
-                        }
-                    }.frame(height: 34)
-                    FallbackLearningBadge().fixedSize(horizontal: true, vertical: false)
-                    HStack(spacing: 5) {
-                        Text("响应率").font(.caption2).foregroundStyle(Theme.muted)
-                        Text(projection.responseRate)
-                            .font(.system(size: 13, weight: .bold, design: .monospaced))
-                            .foregroundStyle(Theme.lime)
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
-                    .help("响应率 = 收到目标端数据的连接 / 当前筛选范围内全部记录；等待响应不计入，HTTPS 下无法判断业务是否成功")
-                }
-
-                Table(projection.connections) {
-                    TableColumn("时间") { item in
-                        Text(item.startedAt.formatted(date: .omitted, time: .standard))
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(Theme.muted)
-                    }.width(66)
-                    TableColumn("设备") { item in
-                        VStack(alignment: .leading, spacing: 1) {
-                            if let label = model.effectiveDeviceLabel(for: item.srcIP).nonEmpty {
-                                HStack(spacing: 4) {
-                                    Text(label).fontWeight(.medium)
-                                    if model.isAutoLabeled(item.srcIP) {
-                                        Text("自动").font(.system(size: 8, weight: .bold)).foregroundStyle(Theme.muted)
-                                    }
-                                }
-                            }
-                            Text(item.srcIP).font(.system(size: 10, design: .monospaced)).foregroundStyle(Theme.muted)
-                        }
-                    }.width(min: 105, ideal: 130)
-                    TableColumn("接入方式") { Text($0.ingressTitle).font(.caption) }.width(min: 66, ideal: 78)
-                    TableColumn("识别服务") { Text($0.service).fontWeight(.medium) }.width(min: 85, ideal: 110)
-                    TableColumn("目标域名 / 地址") { item in
-                        HStack(spacing: 4) {
-                            if item.isUDP {
-                                Text("UDP")
-                                    .font(.system(size: 8, weight: .bold, design: .monospaced))
-                                    .padding(.horizontal, 3).padding(.vertical, 1)
-                                    .background(Theme.yellow.opacity(0.15))
-                                    .foregroundStyle(Theme.yellow)
-                                    .clipShape(RoundedRectangle(cornerRadius: 3))
-                            }
-                            Text("\(item.dstHost.trimmingCharacters(in: CharacterSet(charactersIn: "."))):\(String(item.dstPort))")
-                                .font(.system(.body, design: .monospaced))
-                                .help("\(item.isUDP ? "UDP " : "")\(item.dstHost):\(item.dstPort)")
-                        }
-                        .contextMenu { routingActions(for: item) }
-                    }.width(min: 200, ideal: 290)
-                    TableColumn("出口") { item in
-                        let chainName = chainedUpstreamName(for: item)
-                        let badgeText: String = {
-                            if item.fallback && !item.rejected {
-                                return item.viaProxy ? "回退代理" : "回退直连"
-                            }
-                            if item.rejected { return "REJECT" }
-                            if let chainName { return "链式·\(chainName)" }
-                            return item.viaProxy ? "PROXY" : "DIRECT"
-                        }()
-                        let badgeTint: Color = item.rejected
-                            ? Theme.coral
-                            : (item.fallback || chainName != nil ? Theme.yellow : (item.viaProxy ? Theme.cyan : Theme.lime))
-                        Menu {
-                            routingActions(for: item)
-                        } label: {
-                            Text(badgeText)
-                                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(badgeTint)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2.5)
-                                .background(badgeTint.opacity(0.14))
-                                .overlay(RoundedRectangle(cornerRadius: 5).stroke(badgeTint.opacity(0.32), lineWidth: 0.7))
-                                .clipShape(RoundedRectangle(cornerRadius: 5))
-                        }
-                        .menuStyle(.borderlessButton)
-                        .tint(badgeTint)
-                        .fixedSize()
-                        .disabled(model.isBusy || ConnectionRoutingShortcut(host: item.dstHost) == nil)
-                        .help(routingHelp(for: item))
-                    }.width(98)
-                    TableColumn("首响应") { item in
-                        if let ms = item.responseMS, ms > 0 {
-                            Text("\(ms) ms")
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(ms < 200 ? Theme.lime : (ms < 800 ? Theme.cyan : Theme.yellow))
-                        } else {
-                            Text("--")
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(Theme.muted)
-                        }
-                    }.width(64)
-                    TableColumn("结果") { item in
-                        HStack(spacing: 6) {
-                            Circle().fill(outcomeColor(item.outcome)).frame(width: 6, height: 6)
-                            if case .failed(let reason) = item.outcome {
-                                Text("失败 · \(reason)")
-                                    .foregroundStyle(outcomeColor(item.outcome))
-                                    .lineLimit(1)
-                            } else {
-                                Text(item.outcome.label)
-                                    .foregroundStyle(outcomeColor(item.outcome))
-                                    .lineLimit(1)
-                            }
-                        }
-                        .help(outcomeHelp(item.outcome))
-                    }.width(min: 86, ideal: 135)
-                    TableColumn("流量") { Text(bytes($0.up + $0.down)).monospacedDigit() }.width(74)
-                }
-                .scrollContentBackground(.hidden)
-                .background(Theme.panel)
-                .overlay(RoundedRectangle(cornerRadius: Theme.radius).stroke(Theme.border, lineWidth: Theme.borderWidth))
-                .clipShape(RoundedRectangle(cornerRadius: Theme.radius))
-                .shadow(color: Color.black.opacity(Theme.shadowOpacity), radius: Theme.shadowRadius, y: 2)
+                EmptyTelemetry(icon: "waveform.path.ecg", text: hasFilters ? "没有匹配的连接"
+                    : paused ? "列表已暂停" : !model.isRunning ? "核心启动后可查看流量记录"
+                    : model.stats == nil ? "暂时无法读取流量记录" : "等待设备发起网络连接")
+                if hasFilters { Button("清除筛选", action: resetFilters) }
             }
-            .padding(16)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            WorkspaceTitle(title: "流量记录", detail: "") {
+                if outcomeFilter == "失败", search.isEmpty, let top = projection.frequentFailure {
+                    Button { search = top.host } label: {
+                        Label("失败最多 · \(top.host)  \(top.count) 次", systemImage: "magnifyingglass")
+                            .lineLimit(1).truncationMode(.middle).frame(maxWidth: 315, alignment: .trailing)
+                            .foregroundStyle(Theme.yellow)
+                    }.buttonStyle(.plain).help("搜索 \(top.host) 的失败记录")
+                }
+                HStack(spacing: 6) {
+                    Circle().fill(paused ? Theme.yellow : model.stats != nil ? Theme.lime : Theme.muted).frame(width: 7, height: 7)
+                    Text(paused ? "已冻结 \(frozenRecords.count) 条记录" : model.stats == nil ? "等待数据" : "实时更新")
+                        .font(.callout).foregroundStyle(Theme.muted)
+                }
+                Button(action: togglePause) {
+                    Label(paused ? "继续刷新" : "暂停刷新", systemImage: paused ? "play.fill" : "pause.fill")
+                }.buttonStyle(StudioButtonStyle(primary: paused))
+                    .help("仅暂停列表刷新，核心继续转发流量")
+            }
+            outcomes
+            filters
+            if projection.connections.isEmpty {
+                emptyState.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Theme.panel, in: RoundedRectangle(cornerRadius: Theme.radius))
+            } else {
+                // Start at the top when the query changes. Keep the native table
+                // and its scroll position during periodic telemetry refreshes.
+                connectionTable.id(projection.filter)
+            }
+            footer
+        }
+        .padding(.horizontal, 22).padding(.vertical, 16)
+        .sheet(item: $inspected) { item in
+            ConnectionDetailSheet(item: item)
         }
         .background(Theme.canvasBackground)
         .onAppear { refreshProjection(model.stats, force: true) }
-        .onReceive(model.$stats.dropFirst()) { refreshProjection($0) }
+        .onReceive(model.$snapshot.map(\.stats).dropFirst()) { refreshProjection($0) }
         .onChange(of: filter) { _ in refreshProjection(model.stats, force: true) }
         .onChange(of: model.deviceLabels) { _ in refreshProjection(model.stats, force: true) }
         .onChange(of: model.autoDeviceLabels) { _ in refreshProjection(model.stats, force: true) }
         .onChange(of: isActive) { active in
             if active { refreshProjection(model.stats, force: true) }
         }
+    }
+
+    private var connectionTable: some View {
+        Table(projection.connections) {
+            TableColumn("时间") { item in
+                Text(item.startedAt.formatted(date: .omitted, time: .standard))
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(Theme.muted)
+            }.width(66)
+            TableColumn("设备 / 接入") { item in
+                let label = model.effectiveDeviceLabel(for: item.srcIP).nonEmpty
+                let ingress = NetworkIngress.resolve(item, hotspot: model.stats?.hotspot).title
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(label ?? item.srcIP).font(.callout.weight(.medium))
+                    Text(label == nil ? ingress : "\(item.srcIP) · \(ingress)")
+                        .font(.caption).foregroundStyle(Theme.muted)
+                }.lineLimit(1).help("\(item.srcIP) · \(ingress)\(model.isAutoLabeled(item.srcIP) ? " · 自动识别" : "")")
+            }.width(min: 100, ideal: 125)
+            TableColumn("目标 / 服务") { item in
+                Button { inspected = item } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(endpoint(item)).font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(Theme.cyan).truncationMode(.middle)
+                        Text("\(item.isUDP ? "UDP" : "TCP") · \(item.service)")
+                            .font(.caption).foregroundStyle(Theme.muted)
+                    }.lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                }.buttonStyle(.plain).help("\(endpoint(item)) · 查看连接详情")
+                .contextMenu { routingActions(for: item) }
+            }.width(min: 122, ideal: 155)
+            TableColumn("出口") { item in
+                let chainName = chainedUpstreamName(for: item)
+                let badgeText: String = {
+                    if item.fallback && !item.rejected {
+                        return item.viaProxy ? "回退代理" : "回退直连"
+                    }
+                    if item.rejected { return "REJECT" }
+                    if let chainName { return "链式·\(chainName)" }
+                    return item.viaProxy ? "PROXY" : "DIRECT"
+                }()
+                let badgeTint: Color = item.rejected
+                    ? Theme.coral
+                    : (item.fallback || chainName != nil ? Theme.yellow : (item.viaProxy ? Theme.cyan : Theme.lime))
+                Menu {
+                    routingActions(for: item)
+                } label: {
+                    Text(badgeText)
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(badgeTint)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(badgeTint.opacity(0.14))
+                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(badgeTint.opacity(0.32), lineWidth: 0.7))
+                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                }
+                .menuStyle(.borderlessButton)
+                .tint(badgeTint)
+                .fixedSize()
+                .disabled(model.isBusy || ConnectionRoutingShortcut(host: item.dstHost) == nil)
+                .help(routingHelp(for: item))
+            }.width(92)
+            TableColumn("首响应") { item in
+                if let ms = item.responseMS, ms > 0 {
+                    Text("\(ms) ms")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(ms < 200 ? Theme.lime : (ms < 800 ? Theme.cyan : Theme.yellow))
+                } else {
+                    Text("--")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(Theme.muted)
+                }
+            }.width(55)
+            TableColumn("结果") { item in
+                HStack(spacing: 6) {
+                    Circle().fill(outcomeColor(item.outcome)).frame(width: 6, height: 6)
+                    if case .failed(let reason) = item.outcome {
+                        Text("失败").help(reason)
+                            .foregroundStyle(outcomeColor(item.outcome))
+                            .lineLimit(1)
+                    } else {
+                        Text(item.outcome.label)
+                            .foregroundStyle(outcomeColor(item.outcome))
+                            .lineLimit(1)
+                    }
+                }
+                .help(outcomeHelp(item.outcome))
+            }.width(min: 58, ideal: 70)
+            TableColumn("流量") { item in
+                let total = item.up + item.down
+                Text(shortBytes(total))
+                    .font(.callout).monospacedDigit().minimumScaleFactor(0.85)
+            }.width(67)
+        }
+        .scrollContentBackground(.hidden)
+        .background(Theme.panel)
+        .overlay(RoundedRectangle(cornerRadius: Theme.radius).stroke(Theme.border, lineWidth: Theme.borderWidth))
+        .clipShape(RoundedRectangle(cornerRadius: Theme.radius))
+        .environment(\.defaultMinListRowHeight, 42)
+
     }
 
     @ViewBuilder
@@ -264,13 +296,6 @@ struct ConnectionsView: View {
         }
     }
 
-    private func chainedUpstreamName(for connection: ConnectionInfo) -> String? {
-        guard connection.viaProxy, let ep = connection.proxyEndpoint?.nonEmpty else { return nil }
-        guard let range = ep.range(of: " · ") else { return nil }
-        let name = String(ep[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
-        return name.isEmpty ? nil : name
-    }
-
     private func routingHelp(for connection: ConnectionInfo) -> String {
         let epDetail = connection.viaProxy ? (connection.proxyEndpoint?.nonEmpty.map { "当前出口：\($0)。" } ?? "") : ""
         guard let shortcut = ConnectionRoutingShortcut(host: connection.dstHost) else {
@@ -304,30 +329,93 @@ struct ConnectionsView: View {
     }
 }
 
+struct ConnectionDetailSheet: View {
+    @EnvironmentObject private var model: AppModel
+    let item: ConnectionInfo
+
+    var body: some View {
+        SheetFrame(title: "连接详情", sizing: .records) {
+            HStack(spacing: 12) {
+                Image(systemName: "desktopcomputer").foregroundStyle(Theme.cyan)
+                Text(item.srcIP).lineLimit(1)
+                Image(systemName: item.rejected ? "xmark.circle" : "arrow.right").foregroundStyle(Theme.muted)
+                Text(item.dstHost).lineLimit(1).truncationMode(.middle)
+                Spacer()
+                StudioTag(text: item.outcome.label)
+            }.font(.headline).padding(14).background(Theme.soft, in: RoundedRectangle(cornerRadius: 12))
+            detail("设备", item.srcIP)
+            detail("接入方式", NetworkIngress.resolve(item, hotspot: model.stats?.hotspot).title)
+            detail("服务", item.service)
+            detail("目标", endpoint(item))
+            detail("协议", item.isUDP ? "UDP" : "TCP")
+            detail("出口", routeDescription(item))
+            Divider()
+            detail("开始", item.startedAt.formatted(date: .abbreviated, time: .standard))
+            if let end = item.endedAt { detail("结束", end.formatted(date: .abbreviated, time: .standard)) }
+            detail("首响应", item.responseMS.map { "\($0) ms" } ?? "—")
+            detail("流量", "↓ \(bytes(item.down))    ↑ \(bytes(item.up))")
+            detail("结果", item.outcome.label)
+            if !item.failure.isEmpty { detail("失败原因", item.failure) }
+        }
+    }
+
+    private func routeDescription(_ item: ConnectionInfo) -> String {
+        if item.rejected { return "拒绝" }
+        let route = chainedUpstreamName(for: item).map { "链式 · \($0)" } ?? (item.viaProxy ? "代理" : "直连")
+        return [item.fallback ? "出口回退" : nil, route, item.proxyEndpoint?.nonEmpty].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    private func detail(_ title: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(title).foregroundStyle(Theme.muted).frame(width: 72, alignment: .leading)
+            Text(value).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            Spacer()
+            CopyButton(value: value, label: title)
+        }
+    }
+}
+
+private func endpoint(_ item: ConnectionInfo) -> String {
+    let host = item.dstHost.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+    return host.contains(":") && !host.hasPrefix("[") ? "[\(host)]:\(item.dstPort)" : "\(host):\(item.dstPort)"
+}
+
+private func chainedUpstreamName(for connection: ConnectionInfo) -> String? {
+    guard connection.viaProxy, let ep = connection.proxyEndpoint?.nonEmpty else { return nil }
+    guard let range = ep.range(of: " · ") else { return nil }
+    let name = String(ep[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
+    return name.isEmpty ? nil : name
+}
+
 struct OutcomeChip: View {
+    @Environment(\.consolePalette) private var palette
     let label: String
     let count: Int
     let color: Color
     let selected: Bool
     let action: () -> Void
 
+    @State private var hovered = false
+
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 6) {
-                Circle().fill(color).frame(width: 6, height: 6)
-                Text(label).font(.system(size: 11, weight: .medium))
-                Text("\(count)")
-                    .font(.system(size: 11, weight: .bold, design: .monospaced))
-                    .foregroundStyle(color)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Circle().fill(color).frame(width: 7, height: 7)
+                    Text(label).font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(selected ? palette.text : palette.muted)
+                }
+                Text("\(count)").font(.system(size: 23, weight: .bold, design: .rounded))
+                    .monospacedDigit().foregroundStyle(selected ? color : palette.text)
             }
-            .lineLimit(1).fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, 10).padding(.vertical, 5)
-            .background(selected ? color.opacity(0.14) : Theme.panel)
-            .overlay(RoundedRectangle(cornerRadius: Theme.radiusSmall).stroke(selected ? color.opacity(0.55) : Theme.border, lineWidth: 0.8))
-            .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSmall))
+            .lineLimit(1).padding(.vertical, 10).padding(.horizontal, 15)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(selected ? color.opacity(0.14) : hovered ? palette.panelRaised : .clear,
+                        in: RoundedRectangle(cornerRadius: 11))
+            .overlay(RoundedRectangle(cornerRadius: 11).stroke(selected ? color.opacity(0.5) : .clear))
             .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
+        }.buttonStyle(.plain).onHover { hovered = $0 }
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .help("点击筛选\(label == "全部" ? "全部记录" : "「\(label)」的记录")")
     }
 }
@@ -343,15 +431,16 @@ struct ProxyConfigSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(alignment: .top) {
+            HStack(spacing: 12) {
+                EditorSymbol("network")
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("网络出口").font(.title3.weight(.semibold))
+                    Text("网络出口").font(.system(size: 18, weight: .bold))
                     Text(activeExitSubtitle).font(.caption).foregroundStyle(Theme.muted)
                 }
                 Spacer()
-                LiveBadge(active: model.isRunning && (model.stats?.health.healthy ?? false))
+                StudioTag(text: exitState.title, tint: exitTint)
                 Button { dismiss() } label: { Image(systemName: "xmark") }
-                    .buttonStyle(IconButtonStyle())
+                    .buttonStyle(IconButtonStyle()).accessibilityLabel("关闭").disabled(isSaving)
             }
             .padding(20)
             .background(Theme.panel)
@@ -370,18 +459,19 @@ struct ProxyConfigSheet: View {
                     VStack(alignment: .leading, spacing: 5) {
                         Label("公网 IP", systemImage: "globe.asia.australia")
                             .font(.caption2).foregroundStyle(Theme.muted)
-                        Text(model.stats?.health.egressIdentity?.ip ?? "正在检测")
+                        Text(exitIdentity?.ip ?? "待检测")
                             .font(.system(size: 15, weight: .semibold, design: .monospaced))
-                            .lineLimit(1)
+                            .lineLimit(1).truncationMode(.middle)
                             .textSelection(.enabled)
+                            .help(exitIdentity?.ip ?? "待检测")
                     }
                     VStack(alignment: .leading, spacing: 5) {
                         Label("出口地区", systemImage: "mappin.and.ellipse")
                             .font(.caption2).foregroundStyle(Theme.muted)
-                        Text(egressLocation(model.stats?.health.egressIdentity))
+                        Text(egressLocation(exitIdentity))
                             .font(.system(size: 15, weight: .semibold))
                             .lineLimit(1)
-                        if let isp = model.stats?.health.egressIdentity?.isp?.nonEmpty {
+                        if let isp = exitIdentity?.isp?.nonEmpty {
                             Text(isp).font(.caption2).foregroundStyle(Theme.muted).lineLimit(1)
                         }
                     }
@@ -444,7 +534,7 @@ struct ProxyConfigSheet: View {
                         .font(.caption).foregroundStyle(Theme.coral).lineLimit(2)
                 }
                 Spacer()
-                Button("取消") { dismiss() }.buttonStyle(StudioButtonStyle()).disabled(isSaving)
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(StudioButtonStyle()).disabled(isSaving)
                 Button {
                     apply()
                 } label: {
@@ -498,6 +588,20 @@ struct ProxyConfigSheet: View {
             model.proxyType = mode
             testResult = await model.testProxyAsync()
             isTesting = false
+        }
+    }
+
+    private var exitName: String { model.status?.egress == "proxy" ? "proxy" : "direct" }
+    private var exitIdentity: EgressIdentity? { model.stats?.health(for: exitName)?.egressIdentity }
+    private var exitState: NetworkExitCondition {
+        if exitName == "proxy" && model.isProxyDown { return .unavailable }
+        return NetworkGlobalHealth.condition(for: exitName, stats: model.stats, isRunning: model.isRunning)
+    }
+    private var exitTint: Color {
+        switch exitState {
+        case .healthy: return Theme.lime
+        case .degraded, .unavailable: return Theme.coral
+        case .unknown, .stopped: return Theme.muted
         }
     }
 

@@ -58,12 +58,12 @@ struct ConnectionRoutingShortcut {
 
     func save(action: ConnectionRouteAction,
               readRules: () async throws -> [RoutingRule],
-              writeRules: ([RoutingRule]) async throws -> Void) async throws {
+              writeRules: ([RoutingRule], [RoutingRule]) async throws -> Void) async throws {
         for _ in 0..<3 {
             let current = try await readRules()
             let latest = try await readRules()
             guard Self.sameRules(current, latest) else { continue }
-            try await writeRules(updating(latest, action: action))
+            try await writeRules(updating(latest, action: action), latest)
             let saved = try await readRules()
             guard let first = saved.first, matches(first), !first.learned,
                   first.action == action.rawValue else { throw ConnectionRoutingError.notApplied }

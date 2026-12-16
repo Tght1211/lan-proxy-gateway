@@ -23,7 +23,7 @@ swiftc -sdk "$SDK" -parse-as-library \
  "$ROOT/Tests/ConnectionRoutingTests.swift" -o "$TEMP/test-connection-routing"
 "$TEMP/test-connection-routing"
 swiftc -sdk "$SDK" -parse-as-library \
- "$SOURCE/Models.swift" "$SOURCE/ConnectionModels.swift" "$SOURCE/RoutingEditorModels.swift" \
+ "$SOURCE/Models.swift" "$SOURCE/ConnectionModels.swift" "$SOURCE/RoutingEditorModels.swift" "$SOURCE/RoutingPresets.swift" \
  "$ROOT/Tests/RoutingEditorTests.swift" -o "$TEMP/test-routing-editor"
 "$TEMP/test-routing-editor"
 swiftc -sdk "$SDK" -parse-as-library \
@@ -31,3 +31,8 @@ swiftc -sdk "$SDK" -parse-as-library \
  "$SOURCE/AppNavigationModels.swift" "$SOURCE/GatewayClient.swift" "$SOURCE/AppUpdateRelease.swift" "$SOURCE/AppUpdater.swift" \
  "$ROOT/Tests/AppUpdaterTests.swift" -o "$TEMP/test-updater"
 "$TEMP/test-updater"
+swiftc -sdk "$SDK" -parse-as-library \
+ "$SOURCE/Models.swift" "$SOURCE/ConnectionModels.swift" "$SOURCE/GatewaySnapshot.swift" \
+ "$SOURCE/ClashNodeYAMLParser.swift" "$SOURCE/UpstreamDrafts.swift" \
+ "$ROOT/Tests/GatewaySnapshotTests.swift" -o "$TEMP/test-snapshot"
+"$TEMP/test-snapshot"
