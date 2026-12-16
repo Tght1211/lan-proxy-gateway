@@ -1,5 +1,18 @@
 import Foundation
 
+// Go emits RFC 3339 with optional fractional seconds. Older macOS versions
+// require the format style to match the presence of the fractional part.
+func gatewayTelemetryDecoder() -> JSONDecoder {
+    let decoder = JSONDecoder()
+    decoder.dateDecodingStrategy = .custom { decoder in
+        let value = try decoder.singleValueContainer().decode(String.self)
+        let format = Date.ISO8601FormatStyle(timeZoneSeparator: .colon,
+                                             includingFractionalSeconds: value.contains("."))
+        return try format.parse(value)
+    }
+    return decoder
+}
+
 struct GatewayStatus: Decodable {
     let accessMode: String?
     let httpProxy: LANHTTPProxyStatus?

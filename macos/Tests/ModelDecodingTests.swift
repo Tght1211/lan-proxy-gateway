@@ -26,10 +26,16 @@ import Foundation
         precondition(grp.name == "ai" && !grp.enabled && grp.active == "cc" && grp.members == ["cc", "us"] && grp.actionValue == "proxy:ai")
 
         let testJSON = #"{"ok":true,"name":"cc","via":"proxy","via_endpoint":"http 127.0.0.1:7897","via_ok":true,"via_latency_ms":12,"latency_ms":1450,"egress_identity":{"ip":"203.0.113.42","country_code":"US","region":"California","city":"Los Angeles","isp":"TestISP","checked_at":"2026-12-15T19:50:02.971224+08:00"}}"#
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
+        let decoder = gatewayTelemetryDecoder()
         let testRes = try decoder.decode(UpstreamTestResult.self, from: Data(testJSON.utf8))
         precondition(testRes.ok && testRes.via == "proxy" && testRes.viaEndpoint == "http 127.0.0.1:7897" && testRes.viaOK == true && testRes.viaLatencyMS == 12 && testRes.latencyMS == 1450 && testRes.egressIdentity?.ip == "203.0.113.42")
+
+        let whole = try decoder.decode(Date.self, from: Data(#""2026-12-15T11:50:02Z""#.utf8))
+        let elapsed = testRes.egressIdentity!.checkedAt.timeIntervalSince(whole)
+        precondition(abs(elapsed - 0.971224) < 0.001)
+        let stats = try decoder.decode(RuntimeStats.self, from: Data(
+            #"{"egress":"proxy","uptime_sec":12,"relay":{},"health":{"checked_at":"2026-12-15T11:50:02.123456789Z"}}"#.utf8))
+        precondition(abs(stats.health.checkedAt!.timeIntervalSince(whole) - 0.123456789) < 0.001)
 
         let migJSON = #"{"mode":"copy","from":"proxy:cc","to":"proxy:us","affected":12,"skipped":2}"#
         let mig = try JSONDecoder().decode(RuleMigrationResult.self, from: Data(migJSON.utf8))

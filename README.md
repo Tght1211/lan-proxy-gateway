@@ -18,15 +18,15 @@
 
 <br />
 
-<img src="docs/images/v4.7.1/overview.png" alt="网络总览里的实时流量、出口健康与设备拓扑" width="100%" />
+<img src="docs/images/v4.7.2/overview.png" alt="网络总览里的实时流量、出口健康与设备拓扑" width="100%" />
 
-*v4.7.1 macOS 控制台 · 从设备接入、规则匹配到最终出口，在一张拓扑图上查看流量路径。图中使用示例数据。*
+*v4.7.2 macOS 控制台 · 从设备接入、规则匹配到最终出口，在一张拓扑图上查看流量路径。图中使用示例数据。*
 
 </div>
 
 ---
 
-## [v4.7.1 更新](docs/releases/v4.7.1.md)
+## [v4.7.2 更新](docs/releases/v4.7.2.md)
 
 - **一次切换多个服务的出口。** 在「配置规则 → 链式出口」创建节点组，例如 `ai`。把需要联动的规则指向 `proxy:ai`，切换成员后新连接就会跟随。关闭节点组时，这些连接走主代理。
 - **按需启用内置规则。** 「配置规则 → 分流规则 → 内置规则库」新增 13 组可选服务，共 35 条。先预览哪些域名已有规则，再把缺少的条目加入草稿。升级时不会自动启用。
@@ -139,31 +139,31 @@ flowchart TD
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/images/v4.7.1/rules.png" alt="分流规则 · 检查优先级与草稿变更" /><br />
+      <img src="docs/images/v4.7.2/rules.png" alt="分流规则 · 检查优先级与草稿变更" /><br />
       <sub>分流规则 · 检查优先级与草稿变更</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/images/v4.7.1/library.png" alt="内置规则库 · 保留已有出口，只补缺少的域名" /><br />
+      <img src="docs/images/v4.7.2/library.png" alt="内置规则库 · 保留已有出口，只补缺少的域名" /><br />
       <sub>内置规则库 · 保留已有出口，只补缺少的域名</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/images/v4.7.1/upstreams.png" alt="链式出口 · 切换节点组成员或整组测速" /><br />
+      <img src="docs/images/v4.7.2/upstreams.png" alt="链式出口 · 切换节点组成员或整组测速" /><br />
       <sub>链式出口 · 切换节点组成员或整组测速</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/images/v4.7.1/devices.png" alt="设备接入 · 查看单台设备的策略与最近连接" /><br />
+      <img src="docs/images/v4.7.2/devices.png" alt="设备接入 · 查看单台设备的策略与最近连接" /><br />
       <sub>设备接入 · 查看单台设备的策略与最近连接</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/images/v4.7.1/connections.png" alt="流量记录 · 按结果、设备和出口筛选" /><br />
+      <img src="docs/images/v4.7.2/connections.png" alt="流量记录 · 按结果、设备和出口筛选" /><br />
       <sub>流量记录 · 按结果、设备和出口筛选</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/images/v4.7.1/settings.png" alt="设置 · 管理故障策略与接入方式" /><br />
+      <img src="docs/images/v4.7.2/settings.png" alt="设置 · 管理故障策略与接入方式" /><br />
       <sub>设置 · 管理故障策略与接入方式</sub>
     </td>
   </tr>

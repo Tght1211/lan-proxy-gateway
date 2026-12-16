@@ -107,8 +107,7 @@ struct GatewayClient {
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             throw GatewayClientError.commandFailed("核心服务状态接口暂时不可用。")
         }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
+        let decoder = gatewayTelemetryDecoder()
         return try decoder.decode(RuntimeStats.self, from: data)
     }
 
@@ -201,8 +200,7 @@ struct GatewayClient {
             throw GatewayClientError.invalidOutput("无法编码测试节点")
         }
         let resultData = try await run(arguments: ["egress", "upstreams", "test", "--upstream-json", json], privileged: false).data
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
+        let decoder = gatewayTelemetryDecoder()
         return try decoder.decode(UpstreamTestResult.self, from: resultData)
     }
 

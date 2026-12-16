@@ -18,15 +18,15 @@ Zero Client Apps · Native macOS Console & Cross-Platform Linux CLI · End-to-En
 
 <br />
 
-<img src="docs/images/v4.7.1/overview.png" alt="Network overview with traffic trends, exit health and topology" width="100%" />
+<img src="docs/images/v4.7.2/overview.png" alt="Network overview with traffic trends, exit health and topology" width="100%" />
 
-*The v4.7.1 macOS console with sample traffic. Follow a device through the gateway to its exit.*
+*The v4.7.2 macOS console with sample traffic. Follow a device through the gateway to its exit.*
 
 </div>
 
 ---
 
-## What's new in [v4.7.1](docs/releases/v4.7.1.md)
+## What's new in [v4.7.2](docs/releases/v4.7.2.md)
 
 - **Switch several services together.** Create an upstream group such as `ai` and point selected rules at `proxy:ai`. New connections follow the active member. Disabling the group sends matching traffic to the primary proxy.
 - **Preview rules before applying them.** The macOS rule library offers 13 optional service presets with 35 entries. It shows which entries already match an earlier rule and adds only missing ones to your draft. Upgrading leaves these presets off.
@@ -139,31 +139,31 @@ In the GitHub example, an existing direct rule for `github.com` stays in place. 
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/images/v4.7.1/rules.png" alt="Rules · Check priority and review changes" /><br />
+      <img src="docs/images/v4.7.2/rules.png" alt="Rules · Check priority and review changes" /><br />
       <sub>Rules · Check priority and review changes</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/images/v4.7.1/library.png" alt="Preset library · Preview skipped and new domains" /><br />
+      <img src="docs/images/v4.7.2/library.png" alt="Preset library · Preview skipped and new domains" /><br />
       <sub>Preset library · Preview skipped and new domains</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/images/v4.7.1/upstreams.png" alt="Upstream groups · Choose a member or test the group" /><br />
+      <img src="docs/images/v4.7.2/upstreams.png" alt="Upstream groups · Choose a member or test the group" /><br />
       <sub>Upstream groups · Choose a member or test the group</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/images/v4.7.1/devices.png" alt="Devices · Check policy and recent connections" /><br />
+      <img src="docs/images/v4.7.2/devices.png" alt="Devices · Check policy and recent connections" /><br />
       <sub>Devices · Check policy and recent connections</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/images/v4.7.1/connections.png" alt="Connections · Filter by result, device and exit" /><br />
+      <img src="docs/images/v4.7.2/connections.png" alt="Connections · Filter by result, device and exit" /><br />
       <sub>Connections · Filter by result, device and exit</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/images/v4.7.1/settings.png" alt="Settings · Configure failover and local access" /><br />
+      <img src="docs/images/v4.7.2/settings.png" alt="Settings · Configure failover and local access" /><br />
       <sub>Settings · Configure failover and local access</sub>
     </td>
   </tr>

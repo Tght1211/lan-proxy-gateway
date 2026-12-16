@@ -81,7 +81,7 @@ gateway routing list --json
 
 类型为 `src-ip`、`domain`、`domain-suffix`、`ip-cidr`；动作支持 `proxy`、`proxy:<节点或组名>`、`direct`、`reject`。设备策略优先，同类规则按全局顺序首次命中。
 
-### 链式出口节点组与规则迁移（v4.7.1）
+### 链式出口节点组与规则迁移（v4.7.2）
 
 先用 `gateway egress upstreams list` 和 `gateway egress groups list` 核对现有节点和组。下面的示例假设已有 `alpha` 和 `beta` 两个节点，且 `ai` 组名尚未使用。`add` 也能更新同名组。
 
