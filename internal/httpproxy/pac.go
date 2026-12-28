@@ -16,21 +16,8 @@ func (s *Server) servePAC(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	host, port, err := net.SplitHostPort(r.Host)
-	if err != nil {
-		host = r.Host
-		port = "80"
-	}
-	n, e := strconv.Atoi(port)
-	valid := host != "" && e == nil && n > 0 && n < 65536
-	if net.ParseIP(host) == nil {
-		for _, c := range host {
-			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '-') {
-				valid = false
-			}
-		}
-	}
-	if !valid {
+	host, port, _, ok := parseRequestHostPort(r.Host)
+	if !ok {
 		http.Error(w, "Invalid proxy address", http.StatusBadRequest)
 		return
 	}

@@ -70,28 +70,52 @@ struct RuntimeControls: View {
             Spacer(minLength: 14)
 
             HStack(spacing: 8) {
-                if let hp = model.status?.httpProxy, hp.enabled, let ip = model.status?.gateway.localIP.nonEmpty {
-                    let pacURL = "http://\(ip):\(hp.port)/proxy.pac"
+                if let hp = model.status?.httpProxy, hp.enabled {
+                    if let ip = model.status?.gateway.localIP.nonEmpty {
+                        let pacURL = "http://\(ip):\(hp.port)/proxy.pac"
+                        Button {
+                            model.copyToClipboard(pacURL, label: "PAC 网址")
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "link")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(Theme.lime)
+                                Text("PAC :\(String(hp.port))")
+                                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                    .lineLimit(1)
+                            }
+                            .fixedSize()
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(Theme.lime.opacity(0.11))
+                            .overlay(Capsule().stroke(Theme.lime.opacity(0.28), lineWidth: 0.6))
+                            .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help("点击复制 PAC 自动代理地址：\(pacURL)")
+                    }
+
+                    let clashLocalURL = model.clashSubscriptionLinks?.localURL ?? "http://127.0.0.1:\(hp.port)/clash.yaml"
                     Button {
-                        model.copyToClipboard(pacURL, label: "PAC 网址")
+                        model.copyToClipboard(clashLocalURL, label: "Clash 本机订阅")
                     } label: {
                         HStack(spacing: 5) {
-                            Image(systemName: "link")
+                            Image(systemName: "doc.text")
                                 .font(.system(size: 10.5))
-                                .foregroundStyle(Theme.lime)
-                            Text("PAC :\(String(hp.port))")
-                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                .foregroundStyle(Theme.cyan)
+                            Text("Clash 订阅")
+                                .font(.system(size: 11, weight: .medium))
                                 .lineLimit(1)
                         }
                         .fixedSize()
                         .padding(.horizontal, 9)
                         .padding(.vertical, 4)
-                        .background(Theme.lime.opacity(0.11))
-                        .overlay(Capsule().stroke(Theme.lime.opacity(0.28), lineWidth: 0.6))
+                        .background(Theme.cyan.opacity(0.11))
+                        .overlay(Capsule().stroke(Theme.cyan.opacity(0.28), lineWidth: 0.6))
                         .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
-                    .help("点击复制 PAC 自动代理地址：\(pacURL)")
+                    .help("点击复制本机 Clash 订阅链接：\(clashLocalURL)")
                 }
 
                 if let uptime = model.stats?.uptimeSec {

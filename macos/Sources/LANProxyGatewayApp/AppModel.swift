@@ -86,6 +86,7 @@ final class AppModel: ObservableObject {
     @Published var errorMessage: String?
     @Published var natDiag: NATDiagResult?
     @Published var isNATDiagRunning = false
+    @Published private(set) var httpProxyPassword: String?
     @Published var themeID: String = UserDefaults.standard.string(forKey: "appThemeID") ?? "graphite" {
         didSet { UserDefaults.standard.set(themeID, forKey: "appThemeID") }
     }
@@ -96,6 +97,8 @@ final class AppModel: ObservableObject {
     private var isLiveScrolling = false
     private var didLoadProxyConfig = false
     private var noticeTask: Task<Void, Never>?
+    private var cachedPasswordConfigPath: String?
+    private var cachedPasswordConfigMtime: Date?
     private let deviceLabelsKey = "deviceLabels"
     init(initialSnapshot: GatewaySnapshot? = nil) {
         if let initialSnapshot {
@@ -168,6 +171,14 @@ final class AppModel: ObservableObject {
     }
     var isLocalSystemProxyGuardEnabled: Bool {
         localSystemProxy?.guardEnabled ?? true
+    }
+    var clashSubscriptionLinks: ClashSubscriptionLinks? {
+        guard let hp = status?.httpProxy, hp.enabled else { return nil }
+        return ClashSubscriptionLinks.build(
+            httpProxy: hp,
+            lanAddress: status?.gateway.localIP.nonEmpty,
+            password: httpProxyPassword
+        )
     }
     var isLocalSystemProxyDesired: Bool {
         localSystemProxy?.desired ?? (status?.httpProxy?.enabled == true)
@@ -244,12 +255,34 @@ final class AppModel: ObservableObject {
             recomputeAutoDeviceLabels()
             guard let latest = next.status else { return }
             loadProxyConfigIfNeeded(from: latest)
+            refreshHTTPProxyPassword(from: latest)
             if selectedSection == .settings && settingsCategory == "logs" {
                 let latestLog = await client.readLog(path: latest.logFile)
                 if latestLog != logText { logText = latestLog }
             }
         }
         if !silent && snapshot.issue == nil { showNotice("状态已刷新") }
+    }
+
+    private func refreshHTTPProxyPassword(from status: GatewayStatus) {
+        guard let hp = status.httpProxy, hp.auth == "basic", hp.passwordSet, !status.configFile.isEmpty else {
+            if httpProxyPassword != nil { httpProxyPassword = nil }
+            cachedPasswordConfigPath = nil
+            cachedPasswordConfigMtime = nil
+            return
+        }
+        let attrs = try? FileManager.default.attributesOfItem(atPath: status.configFile)
+        let mtime = attrs?[.modificationDate] as? Date
+        if cachedPasswordConfigPath == status.configFile,
+           let mtime, mtime == cachedPasswordConfigMtime {
+            return
+        }
+        let loaded = LocalHTTPProxyCredentialReader.readPassword(fromConfigFile: status.configFile)
+        cachedPasswordConfigPath = status.configFile
+        cachedPasswordConfigMtime = mtime
+        if httpProxyPassword != loaded {
+            httpProxyPassword = loaded
+        }
     }
 
     private func updateHotspotRates(_ runtime: RuntimeStats) {

@@ -36,3 +36,7 @@ swiftc -sdk "$SDK" -parse-as-library \
  "$SOURCE/ClashNodeYAMLParser.swift" "$SOURCE/UpstreamDrafts.swift" \
  "$ROOT/Tests/GatewaySnapshotTests.swift" -o "$TEMP/test-snapshot"
 "$TEMP/test-snapshot"
+swiftc -sdk "$SDK" -parse-as-library \
+ "$SOURCE/Models.swift" "$SOURCE/ConnectionModels.swift" "$SOURCE/ClashSubscriptionURL.swift" \
+ "$ROOT/Tests/ClashSubscriptionURLTests.swift" -o "$TEMP/test-clash-sub"
+"$TEMP/test-clash-sub"

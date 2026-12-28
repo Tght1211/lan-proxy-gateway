@@ -99,6 +99,25 @@ struct LANHTTPProxySettingsPanel: View {
                     SettingsRow(title: "自动代理 PAC", detail: "http://\(address):\(saved.port)/proxy.pac") {
                         CopyButton(value: "http://\(address):\(saved.port)/proxy.pac", label: "PAC 网址", compact: false)
                     }
+                    let links = model.clashSubscriptionLinks ?? ClashSubscriptionLinks.build(
+                        httpProxy: saved,
+                        lanAddress: address,
+                        password: model.httpProxyPassword
+                    )
+                    SettingsRow(title: "Clash 订阅（本机）", detail: links.localURL) {
+                        CopyButton(value: links.localURL, label: "Clash 本机订阅", compact: false)
+                    }
+                    let clashLANURL = links.lanURL ?? "http://\(address):\(saved.port)/clash.yaml"
+                    SettingsRow(
+                        title: "Clash 订阅（局域网）",
+                        detail: links.credentialsEmbeddedInLAN
+                            ? "\(clashLANURL)（已自动带入当前认证账号与密码；可选 ?mode=gateway 全交网关分流）"
+                            : (saved.auth == "basic"
+                                ? "\(clashLANURL)（认证已开启，请在网址中填入已设置的用户名和密码；可选 ?mode=gateway 全交网关分流）"
+                                : "\(clashLANURL)（可选 ?mode=gateway 全交网关分流）")
+                    ) {
+                        CopyButton(value: clashLANURL, label: "Clash 局域网订阅", compact: false)
+                    }
                 }
                 SettingsRow(title: "认证方式", detail: "这是局域网设备的接入凭据，与上游 VPN 代理账号独立") {
                     Picker("认证", selection: $auth) {

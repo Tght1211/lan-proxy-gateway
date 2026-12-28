@@ -26,11 +26,11 @@ Zero Client Apps · Native macOS Console & Cross-Platform Linux CLI · End-to-En
 
 ---
 
-## What's new in [v4.7.2](docs/releases/v4.7.2.md)
+## What's new in [v4.7.3](docs/releases/v4.7.3.md)
 
-- **Switch several services together.** Create an upstream group such as `ai` and point selected rules at `proxy:ai`. New connections follow the active member. Disabling the group sends matching traffic to the primary proxy.
-- **Preview rules before applying them.** The macOS rule library offers 13 optional service presets with 35 entries. It shows which entries already match an earlier rule and adds only missing ones to your draft. Upgrading leaves these presets off.
-- **Find out why a request took a particular route.** Inspect the device policy and recent connections, then check the global order in the rule editor. Press `⌘K` to jump between tools.
+- **Native Clash / Mihomo subscription endpoint (`/clash.yaml`).** Served on the same HTTP proxy port with zero extra daemons: import `http://127.0.0.1:<port>/clash.yaml` locally (passwordless when loopback bypass is enabled) or `http://<user>:<pass>@<host>:<port>/clash.yaml` across your LAN or TCP tunnel. Supports `?mode=rule` (default), `?mode=gateway` (delegate all routing to the gateway), and `?name=<node>`.
+- **One-click copy & dynamic credential display in macOS Console.** Copy local and LAN Clash subscription URLs straight from the Overview status strip, Device Access HTTP/PAC cards, Settings, and Onboarding sheet. When Basic auth is enabled, the UI dynamically displays the configured username/password and URL-encodes them into the LAN subscription link without ever exposing passwords in `status --json` or agent snapshots.
+- **Builds on the v4.7.2 console & chained upstream groups.** Manage multi-service `proxy:<group>` exits, preview 13 optional rule presets before applying, and jump anywhere with `⌘K` ([v4.7.2 notes](docs/releases/v4.7.2.md)).
 
 ## Why LAN Proxy Gateway?
 
@@ -39,7 +39,7 @@ Already running **Clash Verge, Mihomo, or sing-box** on a Mac or Linux machine, 
 | Scenario | How LAN Proxy Gateway Solves It |
 |---|---|
 | 🎮 **Consoles & TVs without proxy clients** | **Static Transparent Gateway** or **macOS Wi-Fi Hotspot** covers all IPv4 TCP apps transparently. PS5 streams YouTube smoothly while **keeping router public IPv6 Remote Play intact**; Apple Silicon PF checksum offloading is handled automatically |
-| 📱 **Phones & laptops with zero outage risk** | Built-in **HTTP / PAC proxy + native QR code**: scan on your phone without changing gateway or DNS. Other devices never lose internet if your Mac sleeps |
+| 📱 **Phones & laptops with zero outage risk** | Built-in **HTTP / PAC proxy + native QR code + `/clash.yaml` subscription**: scan on your phone or import directly into Clash Verge / Mihomo without changing gateway or DNS. Other devices never lose internet if your Mac sleeps |
 | 🛡️ **Outage failover & Clash TUN coexistence** | **End-to-end health probing** automatically fails over to direct internet when upstream drops and recovers automatically. When **Clash Verge / Mihomo TUN** is active on the host, the gateway auto-shifts its Fake-IP range to `198.19.0.0/16` for seamless zero-config coexistence |
 | 🧠 **Zero manual rule maintenance** | **Direct-first automatic learning**: unmatched domains try direct first, fall back to proxy when unreachable, and learn exact-domain proxy rules automatically — plus inline per-device policy overrides |
 | 🤖 **Beginner-friendly AI control** | Ships with an official **AI Agent Skill (`lan-proxy-gateway-skill.zip`)**: hand it to Claude Code, Codex, or Antigravity to diagnose, configure, and manage routing conversationally |
@@ -64,7 +64,7 @@ flowchart LR
 
     subgraph INGRESS["3 Access Modes (Pick What Fits)"]
         M1["Static Transparent Gateway<br/>PF / iptables Redirect"]
-        M2["HTTP / PAC Proxy<br/>:17894 + Native PAC QR Code"]
+        M2["HTTP / PAC / Clash Sub<br/>:17894 + PAC QR + /clash.yaml"]
         M3["macOS Wi-Fi Hotspot<br/>Internet Sharing bridge100"]
     end
 
@@ -201,9 +201,9 @@ Open [**GitHub Releases (Latest)**](https://github.com/Tght1211/lan-proxy-gatewa
 <details open>
 <summary><b>Option A: Phones / Tablets / Laptops — PAC QR Code (Recommended)</b></summary>
 
-1. Open **Device Access (`⌘3`) → Automatic PAC**, and click **Enable Service** if not already listening.
-2. Scan the QR code (or copy the URL like `http://192.168.12.100:17890/proxy.pac`).
-3. On iOS / Android / macOS / Windows, set Wi-Fi Proxy to **Auto** and paste the PAC URL. Zero changes to IP/gateway/DNS, and zero outage risk if your Mac sleeps.
+1. Open **Device Access (`⌘3`) → Automatic PAC** (or **HTTP Manual Proxy**), and click **Enable Service** if not already listening.
+2. Scan the QR code (or copy `http://192.168.12.100:17890/proxy.pac`). For **Clash Verge / Mihomo** clients, copy the ready-to-import **Local / LAN Clash Subscription** URL (`/clash.yaml`; LAN links automatically embed the active credentials when Basic auth is enabled, and `?mode=gateway` delegates all routing to the gateway).
+3. On iOS / Android / macOS / Windows, set Wi-Fi Proxy to **Auto** and paste the PAC URL—or paste the `/clash.yaml` URL into Clash's **Profiles → Import**. Zero changes to IP/gateway/DNS, and zero outage risk if your Mac sleeps.
 
 </details>
 

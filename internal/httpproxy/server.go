@@ -85,16 +85,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.servePAC(w, r)
 		return
 	}
+	if isClashSubscriptionDownload(r) {
+		s.serveClashSubscription(w, r, src)
+		return
+	}
 	c := s.auth.Load()
 	// Only the TCP peer grants an exemption, never client-supplied headers.
 	peer, _ := netip.ParseAddr(src)
 	_, bypass := c.bypass[peer.Unmap()]
 	if c.username != "" && !bypass {
-		scheme, token, _ := strings.Cut(r.Header.Get("Proxy-Authorization"), " ")
-		supplied, err := base64.StdEncoding.DecodeString(token)
-		want := sha256.Sum256([]byte(c.username + ":" + c.password))
-		got := sha256.Sum256(supplied)
-		if !strings.EqualFold(scheme, "Basic") || err != nil || subtle.ConstantTimeCompare(want[:], got[:]) != 1 {
+		if !validBasicAuth(r.Header.Get("Proxy-Authorization"), c.username, c.password) {
 			w.Header().Set("Proxy-Authenticate", `Basic realm="LAN Proxy Gateway", charset="UTF-8"`)
 			http.Error(w, "Proxy authentication required", http.StatusProxyAuthRequired)
 			return
@@ -208,6 +208,14 @@ func (w flushingWriter) Write(p []byte) (int, error) {
 		err = w.controller.Flush()
 	}
 	return n, err
+}
+
+func validBasicAuth(headerValue, username, password string) bool {
+	scheme, token, _ := strings.Cut(headerValue, " ")
+	supplied, err := base64.StdEncoding.DecodeString(token)
+	want := sha256.Sum256([]byte(username + ":" + password))
+	got := sha256.Sum256(supplied)
+	return strings.EqualFold(scheme, "Basic") && err == nil && subtle.ConstantTimeCompare(want[:], got[:]) == 1
 }
 
 func stripHopHeaders(h http.Header) {

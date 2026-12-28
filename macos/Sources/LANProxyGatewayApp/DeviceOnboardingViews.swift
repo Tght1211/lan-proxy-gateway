@@ -148,20 +148,49 @@ struct DeviceOnboardingSheet: View {
                 dismiss()
             }.buttonStyle(.bordered)
         } else if let proxy {
+            let clashLinks = ClashSubscriptionLinks.build(
+                httpProxy: proxy,
+                lanAddress: gateway,
+                password: model.httpProxyPassword
+            )
             OnboardingStep(number: "1", title: "连接同一局域网", detail: "设备保持原来的 IP、网关和 DNS 设置。")
             if method == "pac" {
                 OnboardingStep(number: "2", title: "选择自动代理配置", detail: "在设备 Wi-Fi 或系统代理设置中，选择「自动 / PAC」，填入以下网址。")
                 SetupValue("PAC 网址", "http://\(gateway):\(proxy.port)/proxy.pac")
+                SetupValue("Clash 本机订阅", clashLinks.localURL)
+                if let lanURL = clashLinks.lanURL {
+                    SetupValue("Clash 局域网订阅", lanURL)
+                }
                 Text("PAC 负责告诉设备使用哪个代理，分流仍由本网关处理；与手动方式共用端口，无需启动额外服务。")
                     .font(.caption).foregroundStyle(Theme.muted)
             } else {
-            OnboardingStep(number: "2", title: "选择手动 HTTP 代理", detail: "HTTP 与 HTTPS 代理都填写以下服务器和端口。")
-            HStack {
-                SetupValue("服务器", gateway)
-                SetupValue("端口", String(proxy.port))
+                OnboardingStep(number: "2", title: "选择手动 HTTP 代理", detail: "HTTP 与 HTTPS 代理都填写以下服务器和端口。")
+                HStack {
+                    SetupValue("服务器", gateway)
+                    SetupValue("端口", String(proxy.port))
+                }
+                SetupValue("Clash 本机订阅", clashLinks.localURL)
+                if let lanURL = clashLinks.lanURL {
+                    SetupValue("Clash 局域网订阅", lanURL)
+                }
             }
+            OnboardingStep(
+                number: "3",
+                title: proxy.auth == "basic" ? "填写代理认证" : "无需认证",
+                detail: proxy.auth == "basic"
+                    ? "请按当前设置的代理用户名与密码在客户端填写（更改认证设置后会自动同步）。"
+                    : "客户端无需填写用户名和密码。"
+            )
+            if proxy.auth == "basic" {
+                HStack(spacing: 24) {
+                    if let user = proxy.username.nonEmpty {
+                        SetupValue("用户名", user)
+                    }
+                    if let pass = model.httpProxyPassword?.nonEmpty {
+                        SetupValue("密码", pass)
+                    }
+                }
             }
-            OnboardingStep(number: "3", title: proxy.auth == "basic" ? "填写代理认证" : "无需认证", detail: proxy.auth == "basic" ? "用户名：\(proxy.username)。密码使用代理设置中保存的密码，在客户端代理认证中填写。" : "客户端无需填写用户名和密码。")
             if method == "pac" && proxy.auth == "basic" {
                 Text("PAC 不包含用户名和密码；设备还需支持代理认证。若系统的自动代理模式无法输入或弹出认证，请使用手动代理。")
                     .font(.caption).foregroundStyle(Theme.yellow)

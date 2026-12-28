@@ -334,6 +334,13 @@ struct NetworkAccessInstructions: View {
     private var httpProxy: LANHTTPProxyStatus? { model.status?.httpProxy }
     private var proxyPort: Int { httpProxy?.port ?? 17894 }
     private var pacURL: String { "http://\(address):\(proxyPort)/proxy.pac" }
+    private var clashLinks: ClashSubscriptionLinks? {
+        if let links = model.clashSubscriptionLinks { return links }
+        guard let httpProxy, httpProxy.enabled else { return nil }
+        return ClashSubscriptionLinks.build(httpProxy: httpProxy, lanAddress: address, password: model.httpProxyPassword)
+    }
+    private var clashLocalURL: String { clashLinks?.localURL ?? "http://127.0.0.1:\(proxyPort)/clash.yaml" }
+    private var clashLANURL: String? { clashLinks?.lanURL }
     private var isHTTPProxyListening: Bool {
         httpProxy?.enabled == true &&
         model.isRunning &&
@@ -526,31 +533,64 @@ struct NetworkAccessInstructions: View {
                 .overlay(RoundedRectangle(cornerRadius: Theme.radiusSmall).stroke(Theme.yellow.opacity(0.35), lineWidth: Theme.borderWidth))
                 .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSmall))
             } else {
-                HStack(alignment: .top, spacing: 20) {
-                    VStack(alignment: .leading, spacing: 14) {
-                        if method == "pac" {
-                            SetupValue("自动代理 PAC 网址", address == "—" ? "—" : pacURL)
-                            Text("在 iOS / macOS / Windows 的代理设置中选择「自动」，粘贴上方 PAC 网址即可按分流规则自动走代理或直连。")
-                                .font(.caption)
-                                .foregroundStyle(Theme.muted)
-                        } else {
-                            HStack(spacing: 24) {
-                                SetupValue("代理服务器", address)
-                                SetupValue("端口（HTTP / HTTPS 共用）", "\(proxyPort)")
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(alignment: .top, spacing: 20) {
+                        VStack(alignment: .leading, spacing: 14) {
+                            if method == "pac" {
+                                SetupValue("自动代理 PAC 网址", address == "—" ? "—" : pacURL)
+                                Text("在 iOS / macOS / Windows 的代理设置中选择「自动」，粘贴上方 PAC 网址即可按分流规则自动走代理或直连。")
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.muted)
+                            } else {
+                                HStack(spacing: 24) {
+                                    SetupValue("代理服务器", address)
+                                    SetupValue("端口（HTTP / HTTPS 共用）", "\(proxyPort)")
+                                }
+                                Text("保持设备原来的 IP 与网关，在 Wi-Fi 或浏览器中填写服务器与端口。仅遵循系统/应用代理设置的流量生效。")
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.muted)
                             }
-                            Text("保持设备原来的 IP 与网关，在 Wi-Fi 或浏览器中填写服务器与端口。仅遵循系统/应用代理设置的流量生效。")
-                                .font(.caption)
-                                .foregroundStyle(Theme.muted)
+                            if httpProxy?.auth == "basic" {
+                                Label("已开启账号密码认证（免密 IP 除外）", systemImage: "lock.shield")
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.yellow)
+                                HStack(spacing: 24) {
+                                    if let user = httpProxy?.username.nonEmpty {
+                                        SetupValue("用户名", user)
+                                    }
+                                    if let pass = model.httpProxyPassword?.nonEmpty {
+                                        SetupValue("密码", pass)
+                                    } else if httpProxy?.passwordSet == true {
+                                        SetupValue("密码", "已设置（请在高级配置修改）", copyable: false)
+                                    }
+                                }
+                            }
                         }
-                        if httpProxy?.auth == "basic" {
-                            Label("已开启账号密码认证（免密 IP 除外）", systemImage: "lock.shield")
-                                .font(.caption)
-                                .foregroundStyle(Theme.yellow)
+                        Spacer(minLength: 12)
+                        if method == "pac", address != "—" {
+                            PACQRCodeCard(url: pacURL)
                         }
                     }
-                    Spacer(minLength: 12)
-                    if method == "pac", address != "—" {
-                        PACQRCodeCard(url: pacURL)
+
+                    Divider().overlay(Theme.border.opacity(0.6))
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "doc.text")
+                                .font(.system(size: 12))
+                                .foregroundStyle(Theme.cyan)
+                            Text("Clash Verge / Mihomo 订阅链接")
+                                .font(.system(size: 12.5, weight: .semibold))
+                        }
+                        VStack(alignment: .leading, spacing: 10) {
+                            SetupValue("本机订阅", clashLocalURL)
+                            if let clashLANURL {
+                                SetupValue("局域网订阅", clashLANURL)
+                            }
+                        }
+                        Text(clashHintText)
+                            .font(.caption)
+                            .foregroundStyle(Theme.muted)
                     }
                 }
                 .padding(14)
@@ -568,6 +608,22 @@ struct NetworkAccessInstructions: View {
                     .foregroundStyle(Theme.muted)
             }
         }
+    }
+
+    private var clashHintText: String {
+        guard let links = clashLinks else {
+            return "直接粘贴到 Clash Verge「订阅 → 导入」即可使用；末尾加 ?mode=gateway 可全交网关分流。"
+        }
+        if !links.authEnabled {
+            return "直接粘贴到 Clash Verge「订阅 → 导入」即可使用；末尾加 ?mode=gateway 可全交网关分流。"
+        }
+        if links.credentialsEmbeddedInLAN {
+            if links.loopbackBypassed {
+                return "本机 127.0.0.1 在免密列表内，可直接免密导入；局域网订阅已动态带入当前认证账号与密码（穿透外网使用时将主机与端口替换为隧道地址即可）。末尾加 ?mode=gateway 可全交网关分流。"
+            }
+            return "当前已开启认证，以上链接已动态带入当前认证账号与密码（穿透外网使用时将主机与端口替换为隧道地址即可）。末尾加 ?mode=gateway 可全交网关分流。"
+        }
+        return "当前已开启认证；局域网或穿透访问需使用 http://用户名:密码@主机:端口/clash.yaml 格式（按当前设置的账号密码填写）。末尾加 ?mode=gateway 可全交网关分流。"
     }
 
     private func quickEnableHTTPProxy() {
